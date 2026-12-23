@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = ["crates/chanboard", "crates/kanichan"]
+
+[workspace.package]
+edition = "2024"
+authors = ["azam <azamshul@gmail.com>"]
+repository = "https://github.com/azam/chanboard"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+dead_code = "allow"
+
+[workspace.lints.cargo]
+unused_dependencies = "warn"
+
+[profile.dev.package]
+gpui = { opt-level = 3 }
+gpui_platform = { opt-level = 3 }
+gpui-base = { opt-level = 3 }
+gpui-component = { opt-level = 3 }
+gpui-kit = { opt-level = 3 }
+gpui-kit-assets = { opt-level = 3 }
+taffy = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }

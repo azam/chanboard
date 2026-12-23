@@ -1,0 +1,14 @@
+pub(crate) mod about;
+pub(crate) mod boards;
+pub(crate) mod header;
+pub(crate) mod import_boards;
+pub(crate) mod main;
+pub(crate) mod menu;
+pub(crate) mod picture;
+pub(crate) mod posts;
+pub(crate) mod rename_board_set;
+pub(crate) mod scheduled_threads;
+pub(crate) mod settings;
+pub(crate) mod threads;
+pub(crate) mod thumbnails;
+pub(crate) mod update_interval;

@@ -1,0 +1,163 @@
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::html::LinkDetection;
+use crate::http::USER_AGENT_DEFAULT;
+use crate::labels::{DEFAULT_LANG, DEFAULT_LOCALE};
+use crate::theme::{Axis, ColorScheme};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub(crate) struct Config {
+  #[serde(default = "Config::default_lang")]
+  pub(crate) lang: Option<String>,
+  #[serde(default = "Config::default_locale")]
+  pub(crate) locale: Option<String>,
+  #[serde(default = "Config::default_post_font")]
+  pub(crate) post_font: Option<String>,
+  #[serde(default = "Config::default_color_scheme")]
+  pub(crate) color_scheme: Option<ColorScheme>,
+  #[serde(default = "Config::default_threads_layout")]
+  pub(crate) threads_layout: Option<Axis>,
+  #[serde(default = "Config::default_board_fetch_interval")]
+  pub(crate) board_fetch_interval: Option<Duration>,
+  #[serde(default = "Config::default_link_detection")]
+  pub(crate) link_detection: Option<LinkDetection>,
+  #[serde(default = "Config::default_image_user_agent")]
+  pub(crate) image_user_agent: Option<String>,
+  #[serde(default = "Config::default_thumbnail_size")]
+  pub(crate) thumbnail_size: Option<ThumbnailSize>,
+}
+
+impl Config {
+  #[inline(always)]
+  pub(crate) fn default_lang() -> Option<String> {
+    None
+  }
+
+  #[inline(always)]
+  pub(crate) fn resolve_lang(&self) -> String {
+    let value = self.lang.clone();
+    value.unwrap_or_else(|| DEFAULT_LANG.to_string())
+  }
+
+  #[inline(always)]
+  pub(crate) fn default_locale() -> Option<String> {
+    None
+  }
+
+  #[inline(always)]
+  pub(crate) fn resolve_locale(&self) -> String {
+    let value = self.locale.clone();
+    value.unwrap_or_else(|| DEFAULT_LOCALE.to_string())
+  }
+
+  #[inline(always)]
+  pub(crate) fn default_post_font() -> Option<String> {
+    None
+  }
+
+  #[inline(always)]
+  pub(crate) fn default_color_scheme() -> Option<ColorScheme> {
+    None
+  }
+
+  #[inline(always)]
+  pub(crate) fn resolve_color_scheme(&self) -> ColorScheme {
+    self.color_scheme.clone().unwrap_or(ColorScheme::Dark)
+  }
+
+  #[inline(always)]
+  pub(crate) fn default_threads_layout() -> Option<Axis> {
+    None
+  }
+
+  #[inline(always)]
+  pub(crate) fn resolve_threads_layout(&self) -> Axis {
+    self.threads_layout.clone().unwrap_or(Axis::Vertical)
+  }
+
+  #[inline(always)]
+  pub(crate) fn default_board_fetch_interval() -> Option<Duration> {
+    None
+  }
+
+  #[inline(always)]
+  pub(crate) fn resolve_board_fetch_interval(&self) -> Duration {
+    self.board_fetch_interval.unwrap_or(Duration::from_secs(60))
+  }
+
+  #[inline(always)]
+  pub(crate) fn default_link_detection() -> Option<LinkDetection> {
+    None
+  }
+
+  #[inline(always)]
+  pub(crate) fn resolve_link_detection(&self) -> LinkDetection {
+    self.link_detection.unwrap_or_default()
+  }
+
+  #[inline(always)]
+  pub(crate) fn default_image_user_agent() -> Option<String> {
+    None
+  }
+
+  /// User agent for image requests.
+  pub(crate) fn resolve_image_user_agent(&self) -> String {
+    self
+      .image_user_agent
+      .clone()
+      .filter(|value| !value.trim().is_empty())
+      .unwrap_or_else(|| USER_AGENT_DEFAULT.to_string())
+  }
+
+  #[inline(always)]
+  pub(crate) fn default_thumbnail_size() -> Option<ThumbnailSize> {
+    None
+  }
+
+  #[inline(always)]
+  pub(crate) fn resolve_thumbnail_size(&self) -> ThumbnailSize {
+    self.thumbnail_size.unwrap_or_default()
+  }
+}
+
+impl Default for Config {
+  fn default() -> Self {
+    Self {
+      lang: Self::default_lang(),
+      locale: Self::default_locale(),
+      post_font: Self::default_post_font(),
+      color_scheme: Self::default_color_scheme(),
+      threads_layout: Self::default_threads_layout(),
+      board_fetch_interval: Self::default_board_fetch_interval(),
+      link_detection: Self::default_link_detection(),
+      image_user_agent: Self::default_image_user_agent(),
+      thumbnail_size: Self::default_thumbnail_size(),
+    }
+  }
+}
+
+/// Size of the picture thumbnails shown under posts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ThumbnailSize {
+  /// 80 by 80.
+  Small,
+  /// 160 by 160.
+  #[default]
+  Medium,
+  /// 320 by 320.
+  Large,
+}
+
+impl ThumbnailSize {
+  /// Width and height of the thumbnail.
+  pub(crate) fn pixels(self) -> f32 {
+    match self {
+      Self::Small => 80.,
+      Self::Medium => 160.,
+      Self::Large => 320.,
+    }
+  }
+}

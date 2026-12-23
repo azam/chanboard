@@ -1,0 +1,176 @@
+name: ci
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+jobs:
+  ci:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      # Debug info and incremental caches take most of the disk, and CI never reuses them.
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: free-disk-space
+        if: runner.os == 'Linux'
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+      - name: checkout
+        uses: actions/checkout@v7
+      - name: setup-linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt update
+          sudo apt install -y gcc g++ clang libfontconfig-dev libwayland-dev \
+            libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libssl-dev libzstd-dev libasound2-dev vulkan-validationlayers libvulkan1 jq
+      - name: setup-windows
+        if: runner.os == 'Windows'
+        run: |
+          choco install jq --no-progress -y
+      - name: setup-macos
+        if: runner.os == 'macOS'
+        run: brew install jq
+      - name: setup-rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: setup-rust-cache
+        uses: Swatinem/rust-cache@v2.9.3
+      - name: setup-just
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: just
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: setup-nextest
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: cargo-nextest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: setup-outdated
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: cargo-outdated
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: build
+        run: just build
+      - name: test
+        run: just test
+      - name: build-release
+        run: just build-release
+      - name: publish-kanichan-dry-run
+        run: just publish-kanichan-dry-run
+      - name: test-kanichan-min-versions
+        if: runner.os == 'Linux'
+        run: just test-kanichan-min-versions
+      # Debug files carry a -debug suffix so they are not mistaken for release builds.
+      - name: setup-appimagetool
+        if: runner.os == 'Linux'
+        run: just install-appimagetool
+      - name: build-appimage-debug
+        if: runner.os == 'Linux'
+        run: just appimage-debug
+      - name: build-appimage
+        if: runner.os == 'Linux'
+        run: just appimage
+      - name: build-deb
+        if: runner.os == 'Linux'
+        run: just deb
+      - name: build-app-debug
+        if: runner.os == 'macOS'
+        run: just debug-macos
+      - name: build-app
+        if: runner.os == 'macOS'
+        run: just release-macos
+      - name: rename-debug
+        if: runner.os == 'Linux'
+        run: cp target/debug/chanboard target/debug/chanboard-debug
+      - name: rename-debug-windows
+        if: runner.os == 'Windows'
+        run: mv target/debug/chanboard.exe target/debug/chanboard-debug.exe
+      - name: upload-linux-debug
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: chanboard-debug
+          path: target/debug/chanboard-debug
+          if-no-files-found: error
+      - name: upload-linux-debug-appimage
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: chanboard-debug-x86_64.AppImage
+          path: chanboard-debug-x86_64.AppImage
+          if-no-files-found: error
+      - name: upload-linux-release
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: chanboard
+          path: target/release/chanboard
+          if-no-files-found: error
+      - name: upload-linux-release-appimage
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: chanboard-x86_64.AppImage
+          path: |
+            chanboard-x86_64.AppImage
+            chanboard-x86_64.AppImage.zsync
+          if-no-files-found: error
+      - name: upload-linux-deb
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: chanboard-x86_64.deb
+          path: chanboard-x86_64.deb
+          if-no-files-found: error
+      - name: upload-windows-debug
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: chanboard-debug.exe
+          path: target/debug/chanboard-debug.exe
+          if-no-files-found: error
+      - name: upload-windows-release
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: chanboard.exe
+          path: target/release/chanboard.exe
+          if-no-files-found: error
+      - name: upload-macos-debug
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: chanboard-debug.app
+          path: chanboard-debug.app
+          if-no-files-found: error
+      - name: upload-macos-release
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v7
+        with:
+          name: chanboard.app
+          path: chanboard.app
+          if-no-files-found: error
