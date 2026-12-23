@@ -1,0 +1,261 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'chanboard-v*'
+  # Re-run a release by hand, for example after fixing one platform.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build and publish, like chanboard-v0.0.1
+        required: true
+        type: string
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    env:
+      # Debug info and incremental caches take most of the disk, and CI never reuses them.
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+    steps:
+      - name: free-disk-space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: setup-linux
+        run: |
+          sudo apt update
+          sudo apt install -y gcc g++ clang libfontconfig-dev libwayland-dev \
+            libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libssl-dev libzstd-dev libasound2-dev vulkan-validationlayers libvulkan1 zsync jq
+      - name: setup-rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: setup-rust-cache
+        uses: Swatinem/rust-cache@v2.9.3
+      - name: setup-just
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: just
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: setup-nextest
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: cargo-nextest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: setup-outdated
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: cargo-outdated
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: setup-appimagetool
+        run: just install-appimagetool
+      - name: build-appimage
+        run: just appimage
+      - name: build-deb
+        run: just deb
+      - name: upload-linux
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: |
+            chanboard-x86_64.deb
+            chanboard-x86_64.AppImage
+            chanboard-x86_64.AppImage.zsync
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    env:
+      # Debug info and incremental caches take most of the disk, and CI never reuses them.
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: setup-windows
+        run: |
+          choco install jq --no-progress -y
+      - name: setup-rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: setup-rust-cache
+        uses: Swatinem/rust-cache@v2.9.3
+      - name: setup-just
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: just
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: setup-nextest
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: cargo-nextest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: setup-outdated
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: cargo-outdated
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: build-release
+        run: just build-release
+      - name: upload-exe
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: target/release/chanboard.exe
+
+  macos:
+    runs-on: macos-latest
+    env:
+      # Debug info and incremental caches take most of the disk, and CI never reuses them.
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_RELEASE_DEBUG: 0
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: setup-macos
+        run: brew install jq
+      - name: setup-rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: setup-rust-cache
+        uses: Swatinem/rust-cache@v2.9.3
+      - name: setup-just
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: just
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: setup-nextest
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: cargo-nextest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: setup-outdated
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: cargo-outdated
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: build-app
+        run: just release-macos
+      # A release asset is a single file, so the .app is zipped with its bundle structure kept.
+      - name: package
+        run: ditto -c -k --keepParent chanboard.app chanboard.app.zip
+      - name: upload-app
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: chanboard.app.zip
+
+  release:
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: setup-linux
+        run: |
+          sudo apt update
+          sudo apt install -y jq
+      - name: setup-rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+      - name: setup-just
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: just
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: setup-nextest
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: cargo-nextest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: setup-outdated
+        uses: taiki-e/cache-cargo-install-action@v3
+        with:
+          tool: cargo-outdated
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: check-tag-version
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "chanboard") | .version')"
+          if [[ "$tag" != "chanboard-v${version}" ]]; then
+            echo "tag ${tag} does not match chanboard version ${version}"
+            exit 1
+          fi
+      - name: download-artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+      - name: create-github-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          files: dist/*
+      # chanboard-latest always holds the newest AppImage; the AppImage updates from it.
+      # Prerelease versions (with a hyphen) do not move it.
+      - name: update-chanboard-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ "${TAG#chanboard-v}" == *-* ]]; then
+            echo "${TAG} is a prerelease; chanboard-latest stays where it is"
+            exit 0
+          fi
+          git tag --force chanboard-latest "${{ inputs.tag || github.ref_name }}^{commit}"
+          git push --force origin refs/tags/chanboard-latest
+          files=(dist/chanboard-x86_64.AppImage dist/chanboard-x86_64.AppImage.zsync)
+          if gh release view chanboard-latest >/dev/null 2>&1; then
+            gh release upload chanboard-latest "${files[@]}" --clobber
+          else
+            gh release create chanboard-latest "${files[@]}" \
+              --title "ChanBoard latest" \
+              --notes "The newest ChanBoard AppImage. Each version also has its own release." \
+              --latest=false
+          fi
