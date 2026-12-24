@@ -1,6 +1,6 @@
 [package]
 name = "chanboard"
-version = "0.0.1"
+version = "0.0.2"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -59,6 +59,7 @@ tempfile = "=3.27.0"
 cargo_toml = "=1.0.1"
 glob = "=0.3.4"
 resvg = "=0.51.0"
+static_vcruntime = "=3.0.0"
 svgtidy = "=0.1.6"
 tempfile = "=3.27.0"
 winresource = "=0.1.34"

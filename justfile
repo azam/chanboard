@@ -88,16 +88,6 @@ build-release TARGET="--bin chanboard" +ARGS="":
 run TARGET="--bin chanboard" +ARGS="":
   cargo +stable run --locked {{ TARGET }} {{ ARGS }}
 
-ensure-release target_dir=(justfile_dir() / "target" / "release"):
-  @if [[ ! -f {{ target_dir}}/{{ bin_name }} ]]; then just build-release; fi
-  @if [[ ! -f {{ target_dir}}/{{ app_name }}.desktop ]]; then just build-release; fi
-  @if [[ ! -f {{ target_dir}}/{{ bin_name }}.png ]]; then just build-release; fi
-
-ensure-debug target_dir=(justfile_dir() / "target" / "debug"):
-  @if [[ ! -f {{ target_dir}}/{{ bin_name }} ]]; then just build; fi
-  @if [[ ! -f {{ target_dir}}/{{ app_name }}.desktop ]]; then just build; fi
-  @if [[ ! -f {{ target_dir}}/{{ bin_name }}.png ]]; then just build; fi
-
 # Packs the binary, desktop file and icon from target_dir into an AppDir and builds the AppImage.
 # update_args is empty for debug builds, which do not check for updates.
 [private]
@@ -112,13 +102,13 @@ appimage-pack target_dir output update_args="" : (ensure-appimagetool)
   ARCH=x86_64 {{ appimagetool_bin }} {{ update_args }} {{ target_dir }}/{{ app_name }}.AppDir {{ output }}
 
 [doc('Build the release AppImage, which updates from GitHub releases')]
-appimage: (ensure-release) (appimage-pack (justfile_dir() / "target" / "release") (app_name + "-x86_64.AppImage") ("-u \"" + appimage_update_info + "\""))
+appimage: (build-release) (appimage-pack (justfile_dir() / "target" / "release") (app_name + "-x86_64.AppImage") ("-u \"" + appimage_update_info + "\""))
 
 [doc('Build the debug AppImage, chanboard-debug-x86_64.AppImage')]
-appimage-debug: (ensure-debug) (appimage-pack (justfile_dir() / "target" / "debug") (app_name + "-debug-x86_64.AppImage"))
+appimage-debug: (build) (appimage-pack (justfile_dir() / "target" / "debug") (app_name + "-debug-x86_64.AppImage"))
 
 [doc('Build the Debian package, chanboard-x86_64.deb')]
-deb: (ensure-release)
+deb: (build-release)
   #!/usr/bin/env bash
   set -euo pipefail
   if [[ "$(uname -s)" != Linux ]]; then echo "Debian packages are built on Linux"; exit 1; fi

@@ -7,6 +7,10 @@ use cargo_toml::{Manifest, Value};
 use tempfile::tempdir;
 
 fn main() {
+  // MSVC builds otherwise import vcruntime140.dll. This links that runtime into the exe
+  // and leaves the Universal CRT, which ships with Windows, dynamically linked.
+  static_vcruntime::metabuild();
+
   println!("cargo::rerun-if-changed=build.rs");
   println!("cargo::rerun-if-changed=assets/icons");
   println!("cargo::rerun-if-changed=assets/labels");

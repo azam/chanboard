@@ -41,14 +41,6 @@ pub(crate) static DEFAULT_LOCALE: LazyLock<Locale> =
 pub(crate) static DEFAULT_LANG_LOCALE: LazyLock<Locale> =
   LazyLock::new(|| "ja".parse().expect("valid lang"));
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum DatetimeFormats {
-  Medium,
-  MediumWithTimeZone,
-  Relative,
-}
-
 const LABELS_DIR: &str = "labels";
 const LABELS_EXTENSION: &str = "ftl";
 

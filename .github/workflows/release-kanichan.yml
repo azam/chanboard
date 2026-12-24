@@ -1,4 +1,4 @@
-name: publish-kanichan
+name: release-kanichan
 
 on:
   push:
@@ -15,7 +15,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: setup-linux
         run: |
           sudo apt update
@@ -54,6 +54,11 @@ jobs:
           fi
       - name: test
         run: just test -p kanichan --all-features
+      - name: test-kanichan-min-versions
+        if: runner.os == 'Linux'
+        run: just test-kanichan-min-versions
+      - name: publish-kanichan-dry-run
+        run: just publish-kanichan-dry-run
       - name: publish
         run: just publish-kanichan
         env:
