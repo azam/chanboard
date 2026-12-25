@@ -4,6 +4,7 @@ use gpui_kit::{
   TaskExt, Window, div,
 };
 
+use crate::events::ConfigEvent;
 use crate::session::Session;
 use crate::state::WindowType;
 use crate::theme::Axis;
@@ -23,6 +24,7 @@ pub(crate) struct Main {
   threads_table: Entity<ThreadsTable>,
   posts: Entity<Posts>,
   _window_bounds_observer: Subscription,
+  _config_listener: Subscription,
 }
 
 impl Main {
@@ -48,6 +50,7 @@ impl Main {
           });
         });
       });
+    let _config_listener = cx.subscribe(&session, |_, _, ConfigEvent::Updated, cx| cx.notify());
     window.set_window_title(APP_NAME);
     Self {
       session,
@@ -56,6 +59,7 @@ impl Main {
       threads_table,
       posts,
       _window_bounds_observer,
+      _config_listener,
     }
   }
 }
@@ -189,15 +193,14 @@ impl Render for Main {
       }))
       .on_action(cx.listener({
         move |this, _: &actions::ToggleJobs, _, cx| {
-          this.session.update(cx, |session, cx| {
-            let paused = session
-              .jobs
-              .get()
-              .is_some_and(|jobs| jobs.read(cx).is_paused());
-            if paused {
-              session.continue_jobs(cx);
+          let Some(jobs) = this.session.read(cx).jobs.get().cloned() else {
+            return;
+          };
+          jobs.update(cx, |jobs, cx| {
+            if jobs.is_paused() {
+              jobs.resume(cx);
             } else {
-              session.pause_jobs(cx);
+              jobs.pause(cx);
             }
           });
         }

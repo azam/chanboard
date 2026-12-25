@@ -4,7 +4,7 @@ use kanichan::{AttrsExt, Empty, Error};
 
 pub(crate) type Board = kanichan::Board<BoardAttrs>;
 pub(crate) type BoardSet = kanichan::BoardSet<BoardSetAttrs>;
-pub(crate) type Category = kanichan::Category<Empty>;
+pub(crate) type Category = kanichan::Category<CategoryAttrs>;
 pub(crate) type CategoryBoard = kanichan::CategoryBoard<Empty>;
 pub(crate) type Post = kanichan::Post<PostAttrs>;
 pub(crate) type Thread = kanichan::Thread<ThreadAttrs>;
@@ -59,6 +59,16 @@ pub(crate) struct PostAttrs {
   pub(crate) is_starred: Option<bool>,
 }
 
+/// Attributes stored on a category.
+#[derive(
+  Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(default)]
+pub(crate) struct CategoryAttrs {
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(crate) is_expanded: Option<bool>,
+}
+
 impl AttrsExt for BoardSetAttrs {
   fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
     from_json(bytes)
@@ -90,6 +100,16 @@ impl AttrsExt for ThreadAttrs {
 }
 
 impl AttrsExt for PostAttrs {
+  fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+    from_json(bytes)
+  }
+
+  fn to_bytes(&self) -> Result<Option<Vec<u8>>, Error> {
+    to_json(self)
+  }
+}
+
+impl AttrsExt for CategoryAttrs {
   fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
     from_json(bytes)
   }
@@ -171,5 +191,14 @@ mod tests {
     let post_bytes = post.to_bytes().unwrap().unwrap();
     assert_eq!(PostAttrs::from_bytes(&post_bytes).unwrap(), post);
     assert_eq!(PostAttrs::default().to_bytes().unwrap().unwrap(), b"{}");
+
+    let category = CategoryAttrs {
+      is_expanded: Some(false),
+    };
+    let category_bytes = category.to_bytes().unwrap().unwrap();
+    assert_eq!(
+      CategoryAttrs::from_bytes(&category_bytes).unwrap(),
+      category
+    );
   }
 }

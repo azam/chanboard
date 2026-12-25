@@ -1,14 +1,9 @@
 use kanichan::{BoardId, ThreadId};
 
-use crate::config::Config;
-use crate::state::State;
-
 #[derive(Clone, Debug)]
 pub(crate) enum BoardEvent {
-  Selected(BoardId),
-  Fetched(BoardId),
+  /// The board, its attributes, or its threads were updated.
   Updated(BoardId),
-  Starred(BoardId),
 }
 
 #[derive(Clone, Debug)]
@@ -22,10 +17,8 @@ pub(crate) enum BoardSetEvent {
 
 #[derive(Clone, Debug)]
 pub(crate) enum ThreadEvent {
-  Selected(ThreadId),
-  Fetched(ThreadId),
+  /// The thread or its attributes were updated.
   Updated(ThreadId),
-  Starred(ThreadId),
 }
 
 #[derive(Clone, Debug)]
@@ -34,22 +27,21 @@ pub(crate) enum PostEvent {
   Updated(ThreadId),
 }
 
-/// Runtime control of the scheduled jobs.
+/// Emitted by the jobs.
 #[derive(Clone, Debug)]
 pub(crate) enum JobsEvent {
-  Pause,
-  Continue,
-  Clear,
+  /// The jobs were paused or resumed. Read the new status from the jobs.
+  StatusChanged,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum ConfigEvent {
-  Updated(Config),
+  /// The config changed. Read the new one from the session.
+  Updated,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum StateEvent {
-  Updated(State),
   SelectedBoard(Option<BoardId>),
   SelectedThread(Option<ThreadId>),
 }

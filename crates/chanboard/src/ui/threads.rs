@@ -1,16 +1,18 @@
 use std::fmt::Display;
 use std::str::FromStr;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::table::{
   Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState,
 };
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, SelectionKey, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-  App, AppContext, ClipboardItem, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-  Pixels, Render, SharedString, Styled, Subscription, Task, TextAlign, WeakEntity, Window, div,
+  App, AppContext, AsyncApp, ClipboardItem, Context, Entity, InteractiveElement, IntoElement,
+  ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, TextAlign, WeakEntity,
+  Window, div,
 };
 use kanichan::{
   AttrsExpr, BoardId, QueryExpr, QueryOrder, SortDirection, ThreadField, ThreadTable,
@@ -20,7 +22,7 @@ use smallvec::SmallVec;
 
 use crate::app::EMPTY;
 use crate::error::Error;
-use crate::events::{BoardEvent, StateEvent, ThreadEvent};
+use crate::events::{ConfigEvent, StateEvent};
 use crate::html::render_html_text;
 use crate::labels::DateTimeFormat;
 use crate::session::{HasWeakSession, Session};
@@ -36,8 +38,10 @@ pub(crate) struct ThreadsTable {
   update_task: Option<Task<()>>,
   _selected_board_listener: Subscription,
   _table_event_listener: Subscription,
-  _thread_event_listener: Subscription,
-  _board_event_listener: Subscription,
+  _config_listener: Subscription,
+  reload_interval_secs: u64,
+  /// `None` when the interval is 0.
+  reload_task: Option<Task<()>>,
 }
 
 impl ThreadsTable {
@@ -98,17 +102,8 @@ impl ThreadsTable {
           this.load(cx).expect("error loading board");
         }
       });
-      let _thread_event_listener = cx.subscribe(&session, move |this, session, evt, cx| {
-        if let Err(err) = this.handle_thread_event(session, evt, cx) {
-          println!("failed handling event: {err}");
-        };
-      });
-      let _board_event_listener = cx.subscribe(&session, |this, _, evt: &BoardEvent, cx| {
-        if let BoardEvent::Updated(board_id) = evt
-          && this.board.as_ref().map(BoardId::from).as_ref() == Some(board_id)
-        {
-          this.load(cx).expect("error loading board");
-        }
+      let _config_listener = cx.subscribe(&session, |this, _, ConfigEvent::Updated, cx| {
+        this.follow_reload_interval(cx);
       });
       let mut view = Self {
         session: session.downgrade(),
@@ -118,36 +113,66 @@ impl ThreadsTable {
         update_task: None,
         _selected_board_listener,
         _table_event_listener,
-        _thread_event_listener,
-        _board_event_listener,
+        _config_listener,
+        reload_interval_secs: 0,
+        reload_task: None,
       };
       view.load(cx).expect("error loading board");
+      view.follow_reload_interval(cx);
       view
     })
   }
 
-  pub(crate) fn handle_thread_event(
-    &mut self,
-    _session: Entity<Session>,
-    evt: &ThreadEvent,
-    cx: &mut Context<Self>,
-  ) -> Result<(), Error> {
-    println!("ThreadsTable::handle_thread_event evt: {:?}", evt);
-    let Some(board) = &self.board else {
-      return Ok(());
-    };
-    match evt {
-      ThreadEvent::Updated(thread_id) => {
-        if thread_id.board_set_id() != board.board_set_id() || thread_id.board_id() != board.id() {
-          return Ok(());
+  /// Starts the reload loop again when the interval of the config changed. An interval of 0 only
+  /// stops it.
+  fn follow_reload_interval(&mut self, cx: &mut Context<Self>) {
+    let interval_secs = self.read_config(cx, |config, _| {
+      config.resolve_threads_reload_interval_secs()
+    });
+    if interval_secs == self.reload_interval_secs {
+      return;
+    }
+    self.reload_interval_secs = interval_secs;
+    self.reload_task = (interval_secs > 0).then(|| {
+      let interval = Duration::from_secs(interval_secs);
+      cx.spawn(async move |this, cx| Self::run_reload_loop(this, interval, cx).await)
+    });
+  }
+
+  /// Reloads the view at every `interval`, whatever is updated in between.
+  async fn run_reload_loop(this: WeakEntity<Self>, interval: Duration, cx: &mut AsyncApp) {
+    loop {
+      cx.background_executor().timer(interval).await;
+      let refreshed = this.update(cx, |view, cx| {
+        // A reload rebuilds the columns, which would undo a resize that has not ended.
+        if cx.has_active_drag() {
+          return;
         }
-        self.load(cx)
+        if let Err(err) = view.load(cx) {
+          eprintln!("ThreadsTable: failed refreshing: {err:#}");
+        }
+      });
+      if refreshed.is_err() {
+        return;
       }
-      _ => Ok(()),
     }
   }
 
+  /// Reads the selected board and its threads from the store.
   pub(crate) fn load(&mut self, cx: &mut Context<Self>) -> Result<(), Error> {
+    self.load_board(cx)?;
+    self
+      .table_state
+      .update(cx, |state, cx| -> Result<(), Error> {
+        state.delegate_mut().load(cx)?;
+        state.refresh(cx);
+        cx.notify();
+        Ok(())
+      })
+  }
+
+  /// Reads the selected board, which the header shows, from the store.
+  fn load_board(&mut self, cx: &mut Context<Self>) -> Result<(), Error> {
     let selected_board_id = self
       .session
       .read_with(cx, |session, _| session.state().selected_board.clone())
@@ -169,14 +194,6 @@ impl ThreadsTable {
     };
     self.board = board;
     self.board_url = board_url;
-    self
-      .table_state
-      .update(cx, |state, cx| -> Result<(), Error> {
-        state.delegate_mut().load(cx)?;
-        state.refresh(cx);
-        cx.notify();
-        Ok(())
-      })?;
     cx.notify();
     Ok(())
   }
@@ -195,20 +212,38 @@ impl ThreadsTable {
       }) else {
         return;
       };
-      let Ok(_threads) = board.update_threads::<ThreadAttrs, _, _>(&bcx).await else {
+      let Ok(threads) = board.update_threads::<ThreadAttrs, _, _>(&bcx).await else {
         return;
       };
+      let board_id = BoardId::from(&board);
       this
         .update(cx, |view, cx| {
-          view.table_state.update(cx, |state, cx| {
-            let _ = state.delegate_mut().load(cx);
-            state.refresh(cx);
-            cx.notify();
-          });
+          if threads.is_some() {
+            view.update_session(cx, |session, cx| session.updated_board(board_id, cx));
+          }
+          // The reload loop shows the threads. Without it nothing else would.
+          if view.reload_task.is_none()
+            && let Err(err) = view.load(cx)
+          {
+            eprintln!("ThreadsTable: failed refreshing: {err:#}");
+          }
         })
         .ok();
     });
     self.update_task = Some(task);
+  }
+
+  /// Stores the schedule of the board, and shows it without waiting for the next reload.
+  fn set_scheduled(
+    &mut self,
+    board_id: BoardId,
+    is_scheduled: bool,
+    cx: &mut Context<Self>,
+  ) -> Result<(), Error> {
+    self.update_session(cx, |session, cx| {
+      session.set_board_scheduled(board_id, is_scheduled, cx)
+    })?;
+    self.load_board(cx)
   }
 
   pub(crate) fn cancel_update(&mut self, cx: &mut Context<Self>) {
@@ -280,9 +315,7 @@ impl ThreadsTable {
           .disabled(board_id.is_none())
           .when_some(board_id, |this, board_id| {
             this.on_click(window.listener_for(&cx.entity(), move |this, _, _, cx| {
-              if let Ok(Err(err)) = this.session.update(cx, |session, cx| {
-                session.set_board_scheduled(board_id.clone(), !scheduled, cx)
-              }) {
+              if let Err(err) = this.set_scheduled(board_id.clone(), !scheduled, cx) {
                 eprintln!("ThreadsTable: failed scheduling board: {err:#}");
               }
             }))
@@ -422,6 +455,12 @@ impl TableDelegate for ThreadsDataTable {
 
   fn rows_count(&self, _cx: &App) -> usize {
     self.threads.len()
+  }
+
+  /// The selection stays on its thread when the rows are reloaded in another order.
+  fn row_key(&self, row_ix: usize, _cx: &App) -> Option<SelectionKey> {
+    let id = self.threads.get(row_ix)?.id();
+    u64::try_from(id).ok().map(SelectionKey::from)
   }
 
   fn column(&self, col_ix: usize, cx: &App) -> Column {
@@ -644,7 +683,127 @@ impl TryFrom<ThreadsColumns> for ThreadField {
 
 #[cfg(test)]
 mod tests {
+  use std::time::Duration;
+
+  use gpui_kit::{Empty, TestAppContext};
+
   use super::*;
+  use crate::events::{BoardEvent, ThreadEvent};
+
+  #[test]
+  fn the_table_reloads_at_the_interval_and_not_on_updates() {
+    let mut cx = TestAppContext::single();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let board_id = BoardId::from((1, 1));
+    let session = cx.update(|app| {
+      gpui_kit::init(app);
+      let session = app.new(|cx| Session::try_new(dir.path(), dir.path(), cx).expect("session"));
+      session.update(app, |session, cx| {
+        session.update_state(cx, |state| {
+          state.selected_board = Some(board_id.clone());
+          state.threads_sort_by = ThreadsColumns::PostCount;
+          state.threads_sort_direction = SortDirection::Desc;
+        });
+        session.update_config(cx, |config| {
+          config.threads_reload_interval_secs = Some(7);
+        });
+      });
+      session
+    });
+    let execute = |cx: &TestAppContext, sql: &str| {
+      cx.read(|app| {
+        let bcx = session.read(app).boards.read(app);
+        bcx.connection().execute_batch(sql).expect("sql");
+      });
+    };
+    execute(
+      &cx,
+      "INSERT OR IGNORE INTO board_sets (id, position, board_type, title)
+        VALUES (1, 0, 'giko', 'set');
+      INSERT OR IGNORE INTO boards (id, board_set_id, key, title) VALUES (1, 1, 'news', 'News');
+      INSERT INTO threads (id, board_id, key, created_at, fetched_at, post_count)
+        VALUES (1, 1, '100', 0, 0, 20), (2, 1, '200', 0, 0, 10);",
+    );
+    let window = cx.add_window(|_, _| Empty);
+    let view = window
+      .update(&mut cx, |_, window, cx| {
+        ThreadsTable::new(session.clone(), window, cx)
+      })
+      .expect("window");
+    cx.run_until_parked();
+    let rows = |cx: &TestAppContext| {
+      cx.read(|app| {
+        let state = view.read(app).table_state.read(app);
+        let ids = state.delegate().threads.iter().map(Thread::id);
+        (ids.collect::<Vec<_>>(), state.selected_row())
+      })
+    };
+    cx.update(|app| {
+      let table_state = view.read(app).table_state.clone();
+      table_state.update(app, |state, cx| state.set_selected_row(0, cx));
+    });
+    assert_eq!(rows(&cx), (vec![1, 2], Some(0)));
+
+    execute(&cx, "UPDATE threads SET post_count = 30 WHERE id = 2");
+    cx.update(|app| {
+      session.update(app, |_, cx| {
+        cx.emit(BoardEvent::Updated(board_id.clone()));
+        cx.emit(ThreadEvent::Updated((1, 1, 2).into()));
+      });
+    });
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    assert_eq!(rows(&cx), (vec![1, 2], Some(0)));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    // The selection moved with its thread.
+    assert_eq!(rows(&cx), (vec![2, 1], Some(1)));
+
+    // The next reload comes without any update.
+    execute(&cx, "DELETE FROM threads WHERE id = 2");
+    cx.executor().advance_clock(Duration::from_secs(7));
+    cx.run_until_parked();
+    assert_eq!(rows(&cx), (vec![1], Some(0)));
+
+    // An interval of 0 stops the reloads, and another one starts them again.
+    let set_interval = |cx: &mut TestAppContext, interval_secs: u64| {
+      cx.update(|app| {
+        session.update(app, |session, cx| {
+          session.update_config(cx, |config| {
+            config.threads_reload_interval_secs = Some(interval_secs);
+          });
+        });
+      });
+      cx.run_until_parked();
+    };
+    set_interval(&mut cx, 0);
+    cx.read(|app| assert!(view.read(app).reload_task.is_none()));
+    execute(
+      &cx,
+      "INSERT INTO threads (id, board_id, key, created_at, fetched_at, post_count)
+        VALUES (3, 1, '300', 0, 0, 5);",
+    );
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(rows(&cx), (vec![1], Some(0)));
+    set_interval(&mut cx, 2);
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    assert_eq!(rows(&cx), (vec![1, 3], Some(0)));
+
+    // The header does not wait, or a second click would store the same value again.
+    for scheduled in [true, false] {
+      cx.update(|app| {
+        view.update(app, |view, cx| {
+          view
+            .set_scheduled(board_id.clone(), scheduled, cx)
+            .expect("scheduled");
+        });
+      });
+      let shown = cx.read(|app| view.read(app).board.as_ref().is_some_and(board_scheduled));
+      assert_eq!(shown, scheduled);
+    }
+  }
 
   #[test]
   fn columns_order_by_their_field_or_attribute() {

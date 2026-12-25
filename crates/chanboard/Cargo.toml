@@ -1,11 +1,11 @@
 [package]
 name = "chanboard"
-version = "0.0.2"
+version = "0.0.3"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Viewer for 5ch variant boards"
+description = "Desktop viewer for 5ch and other 2ch-style boards | 、5ちゃんねるなど 2ちゃんねる型掲示板の専用ブラウザ"
 
 [package.metadata.chanboard]
 namespace = "io.azam.chanboard"

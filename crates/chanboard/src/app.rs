@@ -120,11 +120,8 @@ fn run_inner(config_dir: &Path, data_dir: &Path, app: &mut App) {
   let session_clone = session.clone();
   app
     .spawn(async move |app| {
-      let (main_handle, main) = main_task.await?;
+      let (main_handle, _) = main_task.await?;
       session_clone.update(app, |session, cx| {
-        if session.main.set(main).is_err() {
-          fatal_error("main window is already set", cx);
-        }
         if session.main_handle.set(main_handle).is_err() {
           fatal_error("main handle is already set", cx);
         }

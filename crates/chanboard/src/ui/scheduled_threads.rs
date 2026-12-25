@@ -52,13 +52,11 @@ impl ScheduledThreads {
       // Threads scheduled or unscheduled elsewhere change the list.
       let _thread_event_listener = cx.subscribe(&session, {
         let table = table.clone();
-        move |_, _, evt: &ThreadEvent, cx| {
-          if let ThreadEvent::Updated(_) = evt {
-            table.update(cx, |state, cx| {
-              state.delegate_mut().load(cx);
-              state.refresh(cx);
-            });
-          }
+        move |_, _, ThreadEvent::Updated(_), cx| {
+          table.update(cx, |state, cx| {
+            state.delegate_mut().load(cx);
+            state.refresh(cx);
+          });
         }
       });
       Self {

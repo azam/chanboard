@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::tree::{TreeEntry, TreeItem, TreeState, tree};
+use gpui_kit::component::tree::{TreeEntry, TreeEvent, TreeItem, TreeState, tree};
 use gpui_kit::component::{
   ActiveTheme, Icon, Sizable, StyledExt, WindowExt, h_flex, resizable_panel, v_resizable,
 };
@@ -23,7 +23,9 @@ use crate::app::EMPTY;
 use crate::error::Error;
 use crate::events::{BoardEvent, BoardSetEvent};
 use crate::session::{HasWeakSession, Session};
-use crate::types::{Board, BoardAttrs, BoardSet, Category, CategoryBoard, board_scheduled};
+use crate::types::{
+  Board, BoardAttrs, BoardSet, Category, CategoryAttrs, CategoryBoard, board_scheduled,
+};
 use crate::ui::header::Header;
 use crate::ui::import_boards::ImportBoards;
 use crate::ui::rename_board_set::RenameBoardSet;
@@ -32,7 +34,7 @@ use crate::ui::update_interval::UpdateInterval;
 /// What a tree node stands for, keyed by the node's tree item id.
 enum TreeNode {
   BoardSet(BoardSet),
-  Category,
+  Category(Category),
   Board {
     id: BoardId,
     is_scheduled: bool,
@@ -67,6 +69,7 @@ pub(crate) struct BoardsTree {
   scheduled_state: Entity<TreeState>,
   _board_set_event_listener: Subscription,
   _board_event_listener: Subscription,
+  _tree_event_listener: Subscription,
 }
 
 impl BoardsTree {
@@ -94,11 +97,14 @@ impl BoardsTree {
         });
       let _board_event_listener =
         cx.subscribe(&session, |this: &mut Self, _, evt: &BoardEvent, cx| {
-          let res = match evt {
-            BoardEvent::Updated(board_id) => this.board_updated(board_id, cx),
-            BoardEvent::Selected(_) | BoardEvent::Fetched(_) | BoardEvent::Starred(_) => Ok(()),
-          };
-          if let Err(err) = res {
+          let BoardEvent::Updated(board_id) = evt;
+          if let Err(err) = this.board_updated(board_id, cx) {
+            eprintln!("BoardsTree: {err:#}");
+          }
+        });
+      let _tree_event_listener =
+        cx.subscribe(&all_state, |this: &mut Self, _, evt: &TreeEvent, cx| {
+          if let Err(err) = this.category_toggled(evt, cx) {
             eprintln!("BoardsTree: {err:#}");
           }
         });
@@ -110,6 +116,7 @@ impl BoardsTree {
         scheduled_state,
         _board_set_event_listener,
         _board_event_listener,
+        _tree_event_listener,
       };
       if let Err(err) = view.load_boards_data(cx) {
         eprintln!("BoardsTree: {err:#}");
@@ -119,7 +126,7 @@ impl BoardsTree {
   }
 
   /// Rebuilds the trees when the flags of the board differ from the shown ones. Every run of a job
-  /// updates its board, and a rebuild expands all folders again.
+  /// updates its board, and a rebuild expands the board sets again.
   fn board_updated(&mut self, board_id: &BoardId, cx: &mut App) -> Result<(), Error> {
     let board = self.session.read_with(cx, |session, app| {
       Board::get(
@@ -146,6 +153,31 @@ impl BoardsTree {
       .unwrap_or_default();
     if shown != (board_scheduled(&board), board_starred(&board)) {
       self.load_boards_data(cx)?;
+    }
+    Ok(())
+  }
+
+  /// Saves whether `evt` opened or closed a category. Board sets are always shown open.
+  fn category_toggled(&mut self, evt: &TreeEvent, cx: &mut App) -> Result<(), Error> {
+    let (key, is_expanded) = match evt {
+      TreeEvent::Expanded(key) => (key, true),
+      TreeEvent::Collapsed(key) => (key, false),
+    };
+    let Some(TreeNode::Category(category)) = self.nodes.get(key) else {
+      return Ok(());
+    };
+    let category_id = category.id();
+    let mut attrs = category.attrs().copied().unwrap_or_default();
+    if attrs.is_expanded == Some(is_expanded) {
+      return Ok(());
+    }
+    attrs.is_expanded = Some(is_expanded);
+    let updated = self.session.read_with(cx, |session, app| {
+      Category::set_attrs(session.boards.read(app), category_id, Some(attrs))
+    })??;
+    // The node keeps the saved attributes, so the next toggle starts from them.
+    if let (Some(updated), Some(node)) = (updated, self.nodes.get_mut(key)) {
+      *node = TreeNode::Category(updated);
     }
     Ok(())
   }
@@ -250,16 +282,21 @@ impl BoardsTree {
       let children = boards_by_category
         .remove(&(category.board_set_id(), category.id()))
         .unwrap_or_default();
-      nodes.insert(key.clone(), TreeNode::Category);
+      // A category that was never opened or closed is shown closed.
+      let is_expanded = category
+        .attrs()
+        .and_then(|attrs: &CategoryAttrs| attrs.is_expanded)
+        .unwrap_or(false);
       categories_by_board_set
         .entry(category.board_set_id())
         .or_default()
         .push(
-          TreeItem::new(key, category.title().unwrap_or(""))
+          TreeItem::new(key.clone(), category.title().unwrap_or(""))
             .folder(true)
-            .expanded(true)
+            .expanded(is_expanded)
             .children(children),
         );
+      nodes.insert(key, TreeNode::Category(category));
     }
 
     // TODO: Boards without a category.
@@ -395,7 +432,19 @@ impl BoardsTree {
   ) -> ListItem {
     let (icon_name, is_scheduled, is_starred, board_id) = match self.nodes.get(&entry.item().id) {
       Some(TreeNode::BoardSet(_)) => (IconName::Globe, None, None, None),
-      Some(TreeNode::Category) | None => (IconName::Folder, None, None, None),
+      Some(TreeNode::Category(category)) => {
+        let icon_name = if category
+          .attrs()
+          .map(|attrs| attrs.is_expanded)
+          .flatten()
+          .unwrap_or(false)
+        {
+          IconName::FolderOpen
+        } else {
+          IconName::Folder
+        };
+        (icon_name, None, None, None)
+      }
       Some(TreeNode::Board {
         id,
         is_scheduled,
@@ -406,6 +455,7 @@ impl BoardsTree {
         Some(*is_starred),
         Some(id.clone()),
       ),
+      None => (IconName::Trash, None, None, None), // We should not reach here
     };
     ListItem::new(index)
       .w_full()
@@ -678,4 +728,84 @@ fn board_starred(board: &Board) -> bool {
     .attrs()
     .and_then(|attrs: &BoardAttrs| attrs.is_starred)
     .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+  use gpui_kit::TestAppContext;
+
+  use super::*;
+
+  #[test]
+  fn a_category_keeps_its_expanded_state() {
+    let cx = TestAppContext::single();
+    let dir = tempfile::tempdir().expect("temp dir");
+    let session = cx.update(|app| {
+      gpui_kit::init(app);
+      let session = app.new(|cx| Session::try_new(dir.path(), dir.path(), cx).expect("session"));
+      session
+        .read(app)
+        .boards
+        .read(app)
+        .connection()
+        .execute_batch(
+          "INSERT INTO board_sets (id, position, board_type, title) VALUES (1, 0, 'giko', 'set');
+        INSERT INTO boards (id, board_set_id, key, title) VALUES (1, 1, 'news', 'News');
+        INSERT INTO categories (id, board_set_id, position, title) VALUES (1, 1, 0, 'News');
+        INSERT INTO category_boards (id, category_id, board_id, position) VALUES (1, 1, 1, 0);",
+        )
+        .expect("sql");
+      session
+    });
+    let view = cx.update(|app| BoardsTree::new(session.clone(), app));
+    let category_key = TreeNode::key(TreeNode::PREFIX_CATEGORY, 1);
+    let board_key = TreeNode::key(TreeNode::PREFIX_CATEGORY_BOARD, 1);
+    // Whether the category is open, and whether its board is shown.
+    let shown = |cx: &TestAppContext| {
+      cx.read(|app| {
+        let state = view.read(app).all_state.read(app);
+        let category = state.index_of(&category_key).expect("category");
+        (
+          state.entry(category).expect("category").is_expanded(),
+          state.index_of(&board_key).is_some(),
+        )
+      })
+    };
+    let toggle = |cx: &TestAppContext, evt: TreeEvent| {
+      cx.update(|app| {
+        view.update(app, |view, cx| {
+          view.category_toggled(&evt, cx).expect("toggle")
+        })
+      });
+    };
+    let saved = |cx: &TestAppContext| {
+      cx.read(|app| {
+        Category::get(session.read(app).boards.read(app), 1)
+          .expect("category")
+          .expect("category")
+          .attrs()
+          .and_then(|attrs| attrs.is_expanded)
+      })
+    };
+
+    // A category without the attribute is closed.
+    assert_eq!(shown(&cx), (false, false));
+    assert_eq!(saved(&cx), None);
+
+    toggle(&cx, TreeEvent::Expanded(category_key.clone()));
+    assert_eq!(saved(&cx), Some(true));
+    // A rebuild, as after an import, keeps the category open.
+    cx.update(|app| view.update(app, |view, cx| view.load_boards_data(cx).expect("load")));
+    assert_eq!(shown(&cx), (true, true));
+
+    toggle(&cx, TreeEvent::Collapsed(category_key.clone()));
+    assert_eq!(saved(&cx), Some(false));
+    cx.update(|app| view.update(app, |view, cx| view.load_boards_data(cx).expect("load")));
+    assert_eq!(shown(&cx), (false, false));
+
+    // Closing a board set saves nothing.
+    let board_set_key = TreeNode::key(TreeNode::PREFIX_BOARD_SET, 1);
+    toggle(&cx, TreeEvent::Collapsed(board_set_key));
+    assert_eq!(saved(&cx), Some(false));
+  }
 }

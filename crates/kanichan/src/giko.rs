@@ -9,35 +9,73 @@ use html5ever::tokenizer::{
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::{Offset, TimeZone};
 
-use super::{AttrsExt, Board, Error, Fetcher, Post, Response, Thread, UNSET_ID, now};
+use super::{
+  AttrsExt, Board, Error, Fetcher, Method, NO_BODY, NO_HEADERS, Post, Response, Thread, UNSET_ID,
+  Validators, now,
+};
 
+/// Fetches the threads and the validators of the list, or `None` when the list still matches
+/// `validators`.
 pub(crate) async fn fetch_threads<B: AttrsExt, T: AttrsExt>(
   fetcher: &impl Fetcher,
   board: &Board<B>,
-) -> Result<Vec<Thread<T>>, Error> {
+  validators: &Validators,
+) -> Result<Option<(Vec<Thread<T>>, Validators)>, Error> {
   let url = subject_url(board)?;
-  let (status, body) = get_bytes(fetcher, &url).await?;
+  let headers = validators.headers();
+  let is_conditional = !headers.is_empty();
+  let response = fetcher
+    .fetch(Method::Get, &url, false, Some(headers), NO_BODY)
+    .await?;
+  let status = response.status();
   let fetched_at = now()?;
+  if status == 304 && is_conditional {
+    return Ok(None);
+  }
   if status == 404 {
     return Err(Error::BoardNotFound);
   }
   if status != 200 {
     return Err(Error::Unknown(format!("subject.txt HTTP {status}")));
   }
-  threads_from_subject(board, &body, fetched_at)
+  let validators = Validators::from_response(&response);
+  let threads = threads_from_subject(board, &response.bytes().await?, fetched_at)?;
+  Ok(Some((threads, validators)))
 }
 
+pub(crate) struct FetchedPosts<P: AttrsExt> {
+  pub(crate) posts: Vec<Post<P>>,
+  pub(crate) is_archived: bool,
+  /// Validators of the live dat. Empty for an archived one.
+  pub(crate) validators: Validators,
+}
+
+/// Fetches the posts, or `None` when the live dat still matches `validators`.
 pub(crate) async fn fetch_posts<B: AttrsExt, T: AttrsExt, P: AttrsExt>(
   fetcher: &impl Fetcher,
   board: &Board<B>,
   thread: &Thread<T>,
-) -> Result<(Vec<Post<P>>, bool), Error> {
+  validators: &Validators,
+) -> Result<Option<FetchedPosts<P>>, Error> {
   let url = dat_url(board, thread)?;
   println!("giko::fetch_posts url: {url}");
-  let (status, body) = get_bytes(fetcher, &url).await?;
+  let headers = validators.headers();
+  let is_conditional = !headers.is_empty();
+  let response = fetcher
+    .fetch(Method::Get, &url, false, Some(headers), NO_BODY)
+    .await?;
+  let status = response.status();
   let fetched_at = now()?;
   if status == 200 {
-    return Ok((posts_from_dat(board, thread, &body, fetched_at)?, false));
+    let validators = Validators::from_response(&response);
+    return Ok(Some(FetchedPosts {
+      posts: posts_from_dat(board, thread, &response.bytes().await?, fetched_at)?,
+      is_archived: false,
+      validators,
+    }));
+  }
+  if status == 304 && is_conditional {
+    return Ok(None);
   }
   if !is_missing(status) {
     return Err(Error::Unknown(format!("dat HTTP {status}")));
@@ -46,10 +84,16 @@ pub(crate) async fn fetch_posts<B: AttrsExt, T: AttrsExt, P: AttrsExt>(
     return Err(Error::ThreadNotFound);
   };
   println!("giko::fetch_posts archive: {archive}");
+  // A fetcher may limit the open responses, so this one must not wait for the next.
+  drop(response);
   let (status, body) = get_bytes(fetcher, &archive).await?;
   if status == 200 {
     // DAT落ち: the live dat is gone and the posts come from oyster.
-    return Ok((posts_from_dat(board, thread, &body, fetched_at)?, true));
+    return Ok(Some(FetchedPosts {
+      posts: posts_from_dat(board, thread, &body, fetched_at)?,
+      is_archived: true,
+      validators: Validators::default(),
+    }));
   }
   if is_missing(status) {
     Err(Error::ThreadNotFound)
@@ -139,9 +183,11 @@ fn is_missing(status: u16) -> bool {
 }
 
 async fn get_bytes(fetcher: &impl Fetcher, url: &str) -> Result<(u16, Vec<u8>), Error> {
-  let response = fetcher.fetch(url, false).await?;
+  let response = fetcher
+    .fetch(Method::Get, url, false, NO_HEADERS, NO_BODY)
+    .await?;
   let status = response.status();
-  Ok((status, response.body()))
+  Ok((status, response.bytes().await?))
 }
 
 fn threads_from_subject<B: AttrsExt, T: AttrsExt>(
@@ -592,22 +638,11 @@ fn fraction_millis(digits: &str) -> u32 {
 #[cfg(test)]
 mod tests {
   use std::collections::HashMap;
-  use std::future::Future;
   use std::sync::Mutex;
 
-  use super::super::BytesResponse;
   use super::*;
   use crate::Empty;
-
-  fn ready<F: Future>(future: F) -> F::Output {
-    let mut future = std::pin::pin!(future);
-    let waker = std::task::Waker::noop();
-    let mut context = std::task::Context::from_waker(waker);
-    match future.as_mut().poll(&mut context) {
-      std::task::Poll::Ready(value) => value,
-      std::task::Poll::Pending => panic!("fetch future waited"),
-    }
-  }
+  use crate::test_support::{BytesResponse, ready};
 
   fn sjis(text: &str) -> Vec<u8> {
     SHIFT_JIS.encode(text).0.into_owned()
@@ -669,7 +704,14 @@ mod tests {
   impl Fetcher for Routes {
     type Res = BytesResponse;
 
-    async fn fetch(&self, url: &str, follow_redirects: bool) -> Result<BytesResponse, Error> {
+    async fn fetch(
+      &self,
+      _method: Method,
+      url: &str,
+      follow_redirects: bool,
+      _headers: Option<impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)> + Send>,
+      _body: Option<impl std::io::Read + Send>,
+    ) -> Result<BytesResponse, Error> {
       self
         .calls
         .lock()
@@ -683,11 +725,78 @@ mod tests {
     }
   }
 
+  /// Fetches without validators, which always gives threads or an error.
+  fn threads_of(routes: &Routes, board: &Board) -> Result<Vec<Thread>, Error> {
+    ready(fetch_threads(routes, board, &Validators::default()))
+      .map(|fetched| fetched.expect("threads").0)
+  }
+
+  /// Fetches without validators, which always gives posts or an error.
+  fn posts_of(routes: &Routes, board: &Board, thread: &Thread) -> Result<(Vec<Post>, bool), Error> {
+    ready(fetch_posts(routes, board, thread, &Validators::default())).map(|fetched| {
+      let fetched = fetched.expect("posts");
+      (fetched.posts, fetched.is_archived)
+    })
+  }
+
   fn message(err: Error) -> String {
     match err {
       Error::Unknown(message) => message,
       other => panic!("expected an unknown error, got {other}"),
     }
+  }
+
+  /// Has no live dats, and refuses a request while an earlier response is open.
+  struct OneAtATime(std::sync::Arc<()>);
+
+  struct OpenResponse {
+    response: BytesResponse,
+    _open: std::sync::Arc<()>,
+  }
+
+  impl Response for OpenResponse {
+    fn status(&self) -> u16 {
+      self.response.status()
+    }
+
+    async fn chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
+      self.response.chunk().await
+    }
+  }
+
+  impl Fetcher for OneAtATime {
+    type Res = OpenResponse;
+
+    async fn fetch(
+      &self,
+      _method: Method,
+      url: &str,
+      _follow_redirects: bool,
+      _headers: Option<impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)> + Send>,
+      _body: Option<impl std::io::Read + Send>,
+    ) -> Result<OpenResponse, Error> {
+      assert_eq!(std::sync::Arc::strong_count(&self.0), 1, "{url}");
+      let response = if url.contains("/oyster/") {
+        BytesResponse::new(200, b"n<>m<>2020/01/01 12:00:00<>body<>title\n".to_vec())
+      } else {
+        BytesResponse::new(404, Vec::new())
+      };
+      Ok(OpenResponse {
+        response,
+        _open: self.0.clone(),
+      })
+    }
+  }
+
+  #[test]
+  fn the_live_response_is_closed_before_the_archive_is_fetched() {
+    let fetched = ready(fetch_posts::<_, _, Empty>(
+      &OneAtATime(std::sync::Arc::new(())),
+      &board(Some("example.com"), "news"),
+      &sample("1577847600"),
+      &Validators::default(),
+    ));
+    assert!(fetched.unwrap().unwrap().is_archived);
   }
 
   #[test]
@@ -820,7 +929,7 @@ mod tests {
     let hosted = board(Some("kizuna.5ch.io"), "news");
     let subject = "https://kizuna.5ch.io/news/subject.txt";
     let routes = Routes::new(&[(subject, 200, sjis("1577847600.dat<>タイトル (2)\n"))]);
-    let threads = ready(fetch_threads::<_, Empty>(&routes, &hosted)).unwrap();
+    let threads = threads_of(&routes, &hosted).unwrap();
     assert_eq!(routes.calls(), vec![(false, subject.to_string())]);
     assert_eq!(threads.len(), 1);
     assert_eq!(threads[0].key(), "1577847600");
@@ -829,27 +938,23 @@ mod tests {
     assert_eq!(threads[0].created_at(), 1_577_847_600_000);
 
     let routes = Routes::new(&[(subject, 200, Vec::new())]);
-    assert!(
-      ready(fetch_threads::<_, Empty>(&routes, &hosted))
-        .unwrap()
-        .is_empty()
-    );
+    assert!(threads_of(&routes, &hosted).unwrap().is_empty());
 
     let routes = Routes::new(&[(subject, 200, b"<html>no threads</html>".to_vec())]);
     assert_eq!(
-      message(ready(fetch_threads::<_, Empty>(&routes, &hosted)).unwrap_err()),
+      message(threads_of(&routes, &hosted).unwrap_err()),
       "response was not a subject.txt file"
     );
 
     let routes = Routes::new(&[(subject, 404, Vec::new())]);
     assert!(matches!(
-      ready(fetch_threads::<_, Empty>(&routes, &hosted)).unwrap_err(),
+      threads_of(&routes, &hosted).unwrap_err(),
       Error::BoardNotFound
     ));
 
     let routes = Routes::new(&[(subject, 500, Vec::new())]);
     assert_eq!(
-      message(ready(fetch_threads::<_, Empty>(&routes, &hosted)).unwrap_err()),
+      message(threads_of(&routes, &hosted).unwrap_err()),
       "subject.txt HTTP 500"
     );
 
@@ -859,23 +964,19 @@ mod tests {
       (stolen, 200, sjis("1.dat<>followed (1)\n")),
     ]);
     assert_eq!(
-      message(ready(fetch_threads::<_, Empty>(&routes, &hosted)).unwrap_err()),
+      message(threads_of(&routes, &hosted).unwrap_err()),
       "subject.txt HTTP 302"
     );
     assert_eq!(routes.calls(), vec![(false, subject.to_string())]);
 
     let routes = Routes::new(&[]);
     assert!(matches!(
-      ready(fetch_threads::<_, Empty>(&routes, &board(None, "news"))).unwrap_err(),
+      threads_of(&routes, &board(None, "news")).unwrap_err(),
       Error::Unknown(_)
     ));
     assert!(routes.calls().is_empty());
     assert!(matches!(
-      ready(fetch_threads::<_, Empty>(
-        &routes,
-        &board(Some("bad/server"), "news")
-      ))
-      .unwrap_err(),
+      threads_of(&routes, &board(Some("bad/server"), "news")).unwrap_err(),
       Error::Unknown(_)
     ));
     assert!(routes.calls().is_empty());
@@ -892,7 +993,7 @@ mod tests {
       "名前<>sage<>2020/01/01 12:00:00.00 ID:abc<>hello<br>world<>タイトル\nあぼーん<>あぼーん<>あぼーん<>あぼーん<>\n",
     );
     let routes = Routes::new(&[(&dat, 200, body)]);
-    let (posts, archived) = ready(fetch_posts::<_, _, Empty>(&routes, &hosted, &thread)).unwrap();
+    let (posts, archived) = posts_of(&routes, &hosted, &thread).unwrap();
     assert!(!archived);
     assert_eq!(routes.calls(), vec![(false, dat.clone())]);
     assert_eq!(posts.len(), 2);
@@ -912,7 +1013,7 @@ mod tests {
           b"name<>sage<>2020/01/01 12:00:00.00<>from archive<>title\n".to_vec(),
         ),
       ]);
-      let (posts, archived) = ready(fetch_posts::<_, _, Empty>(&routes, &hosted, &thread)).unwrap();
+      let (posts, archived) = posts_of(&routes, &hosted, &thread).unwrap();
       assert!(archived);
       assert_eq!(
         routes.calls(),
@@ -932,7 +1033,7 @@ mod tests {
       ),
     ]);
     assert_eq!(
-      message(ready(fetch_posts::<_, _, Empty>(&routes, &hosted, &thread)).unwrap_err()),
+      message(posts_of(&routes, &hosted, &thread).unwrap_err()),
       "dat HTTP 500"
     );
     assert_eq!(routes.calls(), vec![(false, dat.clone())]);
@@ -941,7 +1042,7 @@ mod tests {
     let plain_dat = format!("{origin}/plain/dat/abc.dat");
     let routes = Routes::new(&[(&plain_dat, 404, Vec::new())]);
     assert!(matches!(
-      ready(fetch_posts::<_, _, Empty>(&routes, &plain, &sample("abc"))).unwrap_err(),
+      posts_of(&routes, &plain, &sample("abc")).unwrap_err(),
       Error::ThreadNotFound
     ));
     assert_eq!(routes.calls(), vec![(false, plain_dat)]);
@@ -954,7 +1055,7 @@ mod tests {
       (&archived_oyster, 404, Vec::new()),
     ]);
     assert!(matches!(
-      ready(fetch_posts::<_, _, Empty>(&routes, &archived, &thread)).unwrap_err(),
+      posts_of(&routes, &archived, &thread).unwrap_err(),
       Error::ThreadNotFound
     ));
 
@@ -966,7 +1067,7 @@ mod tests {
       (&gone_oyster, 503, Vec::new()),
     ]);
     assert_eq!(
-      message(ready(fetch_posts::<_, _, Empty>(&routes, &gone, &thread)).unwrap_err()),
+      message(posts_of(&routes, &gone, &thread).unwrap_err()),
       "dat HTTP 503"
     );
 
@@ -978,7 +1079,7 @@ mod tests {
       (&html_oyster, 200, b"<html><>not a dat</html>".to_vec()),
     ]);
     assert_eq!(
-      message(ready(fetch_posts::<_, _, Empty>(&routes, &html, &thread)).unwrap_err()),
+      message(posts_of(&routes, &html, &thread).unwrap_err()),
       "response was not a dat file"
     );
 
@@ -986,27 +1087,17 @@ mod tests {
     let direct_dat = format!("{origin}/direct/dat/1577847600.dat");
     let routes = Routes::new(&[(&direct_dat, 200, b"<!doctype html>".to_vec())]);
     assert_eq!(
-      message(ready(fetch_posts::<_, _, Empty>(&routes, &direct, &thread)).unwrap_err()),
+      message(posts_of(&routes, &direct, &thread).unwrap_err()),
       "response was not a dat file"
     );
 
     let routes = Routes::new(&[]);
     assert!(matches!(
-      ready(fetch_posts::<_, _, Empty>(
-        &routes,
-        &hosted,
-        &sample("../x")
-      ))
-      .unwrap_err(),
+      posts_of(&routes, &hosted, &sample("../x")).unwrap_err(),
       Error::Unknown(_)
     ));
     assert!(matches!(
-      ready(fetch_posts::<_, _, Empty>(
-        &routes,
-        &board(None, "news"),
-        &thread
-      ))
-      .unwrap_err(),
+      posts_of(&routes, &board(None, "news"), &thread).unwrap_err(),
       Error::Unknown(_)
     ));
     assert!(routes.calls().is_empty());

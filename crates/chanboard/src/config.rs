@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 
 use crate::html::LinkDetection;
@@ -19,8 +17,8 @@ pub(crate) struct Config {
   pub(crate) color_scheme: Option<ColorScheme>,
   #[serde(default = "Config::default_threads_layout")]
   pub(crate) threads_layout: Option<Axis>,
-  #[serde(default = "Config::default_board_fetch_interval")]
-  pub(crate) board_fetch_interval: Option<Duration>,
+  #[serde(default = "Config::default_threads_reload_interval_secs")]
+  pub(crate) threads_reload_interval_secs: Option<u64>,
   #[serde(default = "Config::default_link_detection")]
   pub(crate) link_detection: Option<LinkDetection>,
   #[serde(default = "Config::default_image_user_agent")]
@@ -30,6 +28,12 @@ pub(crate) struct Config {
 }
 
 impl Config {
+  /// Default threads reload interval in seconds
+  pub(crate) const DEFAULT_THREADS_RELOAD_INTERVAL_SECS: u64 = 5;
+
+  /// Maximum threads reload interval in seconds
+  pub(crate) const MAX_THREADS_RELOAD_INTERVAL_SECS: u64 = 24 * 60 * 60;
+
   #[inline(always)]
   pub(crate) fn default_lang() -> Option<String> {
     None
@@ -78,13 +82,17 @@ impl Config {
   }
 
   #[inline(always)]
-  pub(crate) fn default_board_fetch_interval() -> Option<Duration> {
+  pub(crate) fn default_threads_reload_interval_secs() -> Option<u64> {
     None
   }
 
+  /// Seconds between two reloads of the threads table from the store. It is not reloaded by itself when
+  /// this is 0.
   #[inline(always)]
-  pub(crate) fn resolve_board_fetch_interval(&self) -> Duration {
-    self.board_fetch_interval.unwrap_or(Duration::from_secs(60))
+  pub(crate) fn resolve_threads_reload_interval_secs(&self) -> u64 {
+    self
+      .threads_reload_interval_secs
+      .unwrap_or(Self::DEFAULT_THREADS_RELOAD_INTERVAL_SECS)
   }
 
   #[inline(always)]
@@ -130,7 +138,7 @@ impl Default for Config {
       post_font: Self::default_post_font(),
       color_scheme: Self::default_color_scheme(),
       threads_layout: Self::default_threads_layout(),
-      board_fetch_interval: Self::default_board_fetch_interval(),
+      threads_reload_interval_secs: Self::default_threads_reload_interval_secs(),
       link_detection: Self::default_link_detection(),
       image_user_agent: Self::default_image_user_agent(),
       thumbnail_size: Self::default_thumbnail_size(),

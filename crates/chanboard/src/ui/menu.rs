@@ -1,8 +1,8 @@
 use gpui_kit::component::menu::AppMenuBar;
-use gpui_kit::component::{GlobalState, Icon, Sizable, Theme, TitleBar, h_flex};
+use gpui_kit::component::{GlobalState, Icon, Sizable, TitleBar, h_flex};
 use gpui_kit::{
-  App, AppContext, Context, Entity, InteractiveElement, IntoElement, Menu, MenuItem, OwnedMenu,
-  ParentElement, Render, Styled, WeakEntity, Window,
+  App, AppContext, Context, Entity, InteractiveElement, IntoElement, Menu, MenuItem, ParentElement,
+  Render, Styled, WeakEntity, Window,
 };
 
 use crate::actions;
@@ -13,6 +13,8 @@ use crate::session::{HasWeakSession, Session};
 pub(crate) struct MenuBar {
   session: WeakEntity<Session>,
   app_menu_bar: Entity<AppMenuBar>,
+  /// Whether the menus were built for a maximized window.
+  is_maximized: bool,
 }
 
 impl MenuBar {
@@ -24,42 +26,34 @@ impl MenuBar {
       let mut menu_bar = Self {
         session: session.downgrade(),
         app_menu_bar: AppMenuBar::new(cx),
+        is_maximized: window.is_maximized(),
       };
-      menu_bar.reload_menus(window, cx);
+      menu_bar.reload_menus(cx);
 
-      // On theme changed
-      cx.observe_global_in::<Theme>(window, |this: &mut Self, window, cx| {
-        this.reload_menus(window, cx);
+      // On config changed
+      cx.subscribe(&session, |this: &mut Self, _, ConfigEvent::Updated, cx| {
+        this.reload_menus(cx);
         cx.notify();
       })
       .detach();
 
-      // On config changed
-      cx.subscribe_in(
-        &session,
-        window,
-        |this: &mut Self, _, ConfigEvent::Updated(_), window, cx| {
-          this.reload_menus(window, cx);
-          cx.notify();
-        },
-      )
-      .detach();
-
       // On jobs paused or resumed
-      cx.subscribe_in(
-        &session,
-        window,
-        |this: &mut Self, _, _: &JobsEvent, window, cx| {
-          this.reload_menus(window, cx);
+      if let Some(jobs) = session.read(cx).jobs.get().cloned() {
+        cx.subscribe(&jobs, |this: &mut Self, _, JobsEvent::StatusChanged, cx| {
+          this.reload_menus(cx);
           cx.notify();
-        },
-      )
-      .detach();
+        })
+        .detach();
+      }
 
-      // On the window maximized or restored
+      // On the window maximized or restored. Moving and resizing it end up here as well.
       cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
-        this.reload_menus(window, cx);
-        cx.notify();
+        let is_maximized = window.is_maximized();
+        if is_maximized != this.is_maximized {
+          this.is_maximized = is_maximized;
+          this.reload_menus(cx);
+          cx.notify();
+        }
       })
       .detach();
 
@@ -67,7 +61,7 @@ impl MenuBar {
     })
   }
 
-  fn build_menus(&self, window: &Window, cx: &App) -> Vec<Menu> {
+  fn build_menus(&self, cx: &App) -> Vec<Menu> {
     let (
       app_name_label,
       settings_label,
@@ -115,7 +109,7 @@ impl MenuBar {
         MenuItem::Separator,
         MenuItem::action(minimize_label, actions::Minimize),
         MenuItem::action(
-          if window.is_maximized() {
+          if self.is_maximized {
             restore_label
           } else {
             maximize_label
@@ -131,13 +125,9 @@ impl MenuBar {
     }]
   }
 
-  fn reload_menus(&mut self, window: &Window, app: &mut App) {
-    let app_menus = self
-      .build_menus(window, app)
-      .into_iter()
-      .map(Menu::owned)
-      .collect::<Vec<OwnedMenu>>();
-    app.set_menus(self.build_menus(window, app));
+  fn reload_menus(&mut self, app: &mut App) {
+    app.set_menus(self.build_menus(app));
+    let app_menus = app.get_menus().unwrap_or_default();
     GlobalState::global_mut(app).set_app_menus(app_menus);
     self.app_menu_bar.update(app, |app_menu_bar, cx| {
       app_menu_bar.reload(cx);

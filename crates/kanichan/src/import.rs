@@ -9,8 +9,8 @@ use html5ever::tokenizer::{
 use rusqlite::Connection;
 
 use crate::{
-  AttrsExt, Board, BoardSet, BoardsForImport, Category, CategoryBoard, Error, Fetcher, Response,
-  UNSET_ID, store,
+  AttrsExt, Board, BoardSet, BoardsForImport, Category, CategoryBoard, Error, Fetcher, Method,
+  NO_BODY, NO_HEADERS, Response, UNSET_ID, store,
 };
 
 pub(crate) async fn fetch_bbsmenu<T: AttrsExt>(
@@ -18,14 +18,16 @@ pub(crate) async fn fetch_bbsmenu<T: AttrsExt>(
   url: String,
   board_set: BoardSet<T>,
 ) -> Result<BoardsForImport<T>, Error> {
-  let res = fetcher.fetch(&url, true).await?;
+  let res = fetcher
+    .fetch(Method::Get, &url, true, NO_HEADERS, NO_BODY)
+    .await?;
   let http_status = res.status();
   if http_status != 200 && http_status != 201 && http_status != 204 {
     return Err(Error::Fetch(
       "import error: invalid http status".to_string(),
     ));
   }
-  let body = res.body();
+  let body = res.bytes().await?;
   parse_bbsmenu(&body, board_set)
 }
 

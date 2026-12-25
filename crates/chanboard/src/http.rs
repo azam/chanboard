@@ -1,12 +1,13 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
+use std::io::Read;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
+use futures::AsyncReadExt as _;
 use futures::channel::oneshot;
-use gpui_kit::http_client::{
-  AsyncBody, HttpClient, HttpRequestExt, RedirectPolicy, Request, Response,
-};
-use kanichan::{BoardType, BytesResponse, Error, Fetcher};
+use gpui_kit::http_client::{AsyncBody, HttpClient, RedirectPolicy, Request, Response};
+use kanichan::{BoardType, Error, Fetcher, Method};
 
 use crate::app::{APP_NAME, APP_VERSION};
 
@@ -16,26 +17,27 @@ pub(crate) const USER_AGENT_DEFAULT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64
 /// Requests sent at once. Board requests start before other requests that are waiting.
 const MAX_IN_FLIGHT: usize = 4;
 
-/// Marks a request made for `kanichan::Fetcher`, with the board type it is for.
-#[derive(Clone, Copy)]
-struct BoardRequest(BoardType);
+/// Longest wait for a connection.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Longest wait for a response, and then for each part of its body.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Longest time for a whole request of the GPUI client, whose responses are read into memory.
+const BUFFERED_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// User agent a request is sent with.
 #[derive(Clone)]
 pub(crate) struct UserAgent(pub(crate) String);
 
-/// Marks a request that has already waited its turn, so a nested client does not queue it again.
-#[derive(Clone, Copy)]
-struct Queued;
-
-/// Board HTTP backed by the client installed on the GPUI app.
+/// The HTTP client installed on the GPUI app. Its requests wait in the shared queue.
 #[derive(Clone)]
 pub(crate) struct AppFetcher {
   inner: Arc<dyn HttpClient>,
 }
 
 impl AppFetcher {
-  pub(crate) fn new(inner: Arc<dyn HttpClient>) -> Self {
+  fn new(inner: Arc<dyn HttpClient>) -> Self {
     Self { inner }
   }
 
@@ -46,7 +48,7 @@ impl AppFetcher {
 
 fn client() -> &'static Arc<AppFetcher> {
   static CLIENT: OnceLock<Arc<AppFetcher>> = OnceLock::new();
-  CLIENT.get_or_init(|| Arc::new(AppFetcher::new(ReqwestHttp::instance())))
+  CLIENT.get_or_init(|| Arc::new(AppFetcher::new(ReqwestHttp::instance().clone())))
 }
 
 impl HttpClient for AppFetcher {
@@ -64,10 +66,6 @@ impl HttpClient for AppFetcher {
   ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = anyhow::Result<Response<AsyncBody>>> + Send>,
   > {
-    if req.extensions().get::<Queued>().is_some() {
-      return self.inner.send(req);
-    }
-    let board = req.extensions().get::<BoardRequest>().is_some();
     let user_agent = req
       .extensions()
       .get::<UserAgent>()
@@ -78,17 +76,16 @@ impl HttpClient for AppFetcher {
         .headers_mut()
         .insert(gpui_kit::http_client::http::header::USER_AGENT, value);
     }
-    req.extensions_mut().insert(Queued);
     let inner = self.inner.clone();
     Box::pin(async move {
-      let _permit = RequestQueue::acquire(request_queue(), board).await;
+      let _permit = RequestQueue::acquire(request_queue(), false).await;
       inner.send(req).await
     })
   }
 }
 
-/// The queue every `AppFetcher` shares, so board requests from the board store and image
-/// requests from the GPUI client compete for the same places.
+/// The queue that [`BoardFetcher`] and [`AppFetcher`] share, so board requests from the board store
+/// and image requests from the GPUI client compete for the same places.
 fn request_queue() -> &'static Arc<RequestQueue> {
   static QUEUE: OnceLock<Arc<RequestQueue>> = OnceLock::new();
   QUEUE.get_or_init(|| Arc::new(RequestQueue::default()))
@@ -192,56 +189,106 @@ impl Drop for Waiting {
   }
 }
 
-/// Board fetcher for boards of one type. Its requests carry that type's user agent and go
-/// through the shared [`AppFetcher`].
+/// Board fetcher for boards of one type. Its requests carry that type's user agent and wait in the
+/// same queue as those of [`AppFetcher`], ahead of them.
 #[derive(Clone)]
 pub(crate) struct BoardFetcher {
-  client: AppFetcher,
   board_type: BoardType,
 }
 
 impl BoardFetcher {
-  pub(crate) fn new(client: AppFetcher, board_type: BoardType) -> Self {
-    Self { client, board_type }
+  pub(crate) fn new(board_type: BoardType) -> Self {
+    Self { board_type }
   }
 }
 
 impl Fetcher for BoardFetcher {
-  type Res = BytesResponse;
+  type Res = BoardResponse;
 
-  async fn fetch(&self, url: &str, follow_redirects: bool) -> Result<BytesResponse, Error> {
-    let request = Request::get(url)
-      .follow_redirects(if follow_redirects {
-        RedirectPolicy::FollowAll
-      } else {
-        RedirectPolicy::NoFollow
-      })
-      .body(AsyncBody::empty())
-      .map_err(|err| Error::Fetch(err.to_string()))?;
-    let mut request = request;
-    let board_request = BoardRequest(self.board_type);
-    request.extensions_mut().insert(board_request);
-    request
-      .extensions_mut()
-      .insert(UserAgent(board_request.0.user_agent().into_owned()));
-    let response = self
-      .client
-      .send(request)
+  async fn fetch(
+    &self,
+    method: Method,
+    url: &str,
+    follow_redirects: bool,
+    headers: Option<impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)> + Send>,
+    body: Option<impl Read + Send>,
+  ) -> Result<BoardResponse, Error> {
+    let client = ReqwestHttp::instance().client(if follow_redirects {
+      &RedirectPolicy::FollowAll
+    } else {
+      &RedirectPolicy::NoFollow
+    });
+    let request = match method {
+      Method::Get => client.get(url),
+      Method::Post => client.post(url),
+    }
+    .header(
+      reqwest::header::USER_AGENT,
+      self.board_type.user_agent().as_ref(),
+    );
+    let mut request = headers
+      .into_iter()
+      .flatten()
+      .fold(request, |request, (name, value)| {
+        request.header(name.as_ref(), value.as_ref())
+      });
+    if let Some(mut body) = body {
+      let mut bytes = Vec::new();
+      body.read_to_end(&mut bytes)?;
+      request = request.body(bytes);
+    }
+    let permit = RequestQueue::acquire(request_queue(), true).await;
+    let response = runtime()
+      .spawn(async move { request.send().await })
       .await
+      .map_err(|err| Error::Fetch(format!("http task failed: {err}")))?
       .inspect_err(|err| {
         eprintln!("{:?}", err);
       })
       .map_err(|err| Error::Fetch(err.to_string()))?;
-    let status = response.status().as_u16();
-    let body = match response.into_body().0 {
-      gpui_kit::http_client::Inner::Empty => Vec::new(),
-      gpui_kit::http_client::Inner::Bytes(cursor) => cursor.into_inner().to_vec(),
-      gpui_kit::http_client::Inner::AsyncReader(_) => {
-        return Err(Error::Fetch("response body was not buffered".to_string()));
-      }
-    };
-    Ok(BytesResponse::new(status, body))
+    Ok(BoardResponse {
+      response,
+      _permit: permit,
+    })
   }
+}
+
+/// Response of a [`BoardFetcher`], read from the network as its chunks are taken. It keeps its
+/// place among the running requests until dropped.
+pub(crate) struct BoardResponse {
+  response: reqwest::Response,
+  _permit: Permit,
+}
+
+impl kanichan::Response for BoardResponse {
+  fn status(&self) -> u16 {
+    self.response.status().as_u16()
+  }
+
+  fn headers(&self) -> impl Iterator<Item = (&str, &str)> {
+    self
+      .response
+      .headers()
+      .iter()
+      .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
+  }
+
+  async fn chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
+    next_chunk(&mut self.response)
+      .await
+      .map_err(|err| Error::Fetch(err.to_string()))
+  }
+}
+
+async fn next_chunk(response: &mut reqwest::Response) -> reqwest::Result<Option<Vec<u8>>> {
+  let mut chunk = std::pin::pin!(response.chunk());
+  // The caller may be on a GPUI executor, and the read timeout needs the tokio runtime.
+  std::future::poll_fn(|cx| {
+    let _guard = runtime().enter();
+    chunk.as_mut().poll(cx)
+  })
+  .await
+  .map(|chunk| chunk.map(|chunk| chunk.to_vec()))
 }
 
 struct ReqwestHttp {
@@ -251,18 +298,16 @@ struct ReqwestHttp {
 }
 
 impl ReqwestHttp {
-  fn instance() -> Arc<dyn HttpClient> {
+  fn instance() -> &'static Arc<ReqwestHttp> {
     static CLIENT: OnceLock<Arc<ReqwestHttp>> = OnceLock::new();
-    CLIENT
-      .get_or_init(|| {
-        let runtime = runtime();
-        let _guard = runtime.enter();
-        Arc::new(ReqwestHttp::new())
-      })
-      .clone()
+    CLIENT.get_or_init(|| {
+      let runtime = runtime();
+      let _guard = runtime.enter();
+      Arc::new(ReqwestHttp::new(READ_TIMEOUT))
+    })
   }
 
-  fn new() -> Self {
+  fn new(read_timeout: Duration) -> Self {
     let user_agent = gpui_kit::http_client::http::HeaderValue::from_str(&format!(
       "Monazilla/1.00 {APP_NAME}/{APP_VERSION}"
     ))
@@ -271,7 +316,8 @@ impl ReqwestHttp {
       reqwest::Client::builder()
         .user_agent(user_agent.clone())
         .gzip(true)
-        .timeout(std::time::Duration::from_secs(30))
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(read_timeout)
     };
     let stop_redirects = base()
       .redirect(reqwest::redirect::Policy::custom(|attempt| attempt.stop()))
@@ -325,7 +371,7 @@ impl HttpClient for ReqwestHttp {
   ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = anyhow::Result<Response<AsyncBody>>> + Send>,
   > {
-    let (parts, _body) = req.into_parts();
+    let (parts, mut body) = req.into_parts();
     let policy = parts
       .extensions
       .get::<RedirectPolicy>()
@@ -335,9 +381,17 @@ impl HttpClient for ReqwestHttp {
       .client(&policy)
       .clone()
       .request(parts.method, parts.uri.to_string())
-      .headers(parts.headers);
+      .headers(parts.headers)
+      .timeout(BUFFERED_TIMEOUT);
     let handle = runtime();
     Box::pin(async move {
+      let mut bytes = Vec::new();
+      body.read_to_end(&mut bytes).await?;
+      let request = if bytes.is_empty() {
+        request
+      } else {
+        request.body(bytes)
+      };
       let (status, headers, bytes) = handle
         .spawn(async move {
           let response = request.send().await?;
@@ -355,5 +409,134 @@ impl HttpClient for ReqwestHttp {
         .body(AsyncBody::from(bytes.to_vec()))
         .map_err(|err| anyhow::anyhow!(err))
     })
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::io::{BufRead as _, BufReader, Write as _};
+  use std::net::TcpListener;
+
+  use kanichan::Response as _;
+
+  use super::*;
+
+  #[test]
+  fn fetch_sends_the_request_and_streams_the_response() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/test/bbs.cgi", listener.local_addr().unwrap());
+    // Answers one request, the second half of the body only when told to. Returns the head of the
+    // request, in lower case, and its body.
+    let server = std::thread::spawn(move || {
+      let mut stream = BufReader::new(listener.accept().unwrap().0);
+      let mut head = String::new();
+      while !head.ends_with("\r\n\r\n") {
+        assert_ne!(stream.read_line(&mut head).unwrap(), 0);
+      }
+      let head = head.to_ascii_lowercase();
+      let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .map_or(0, |length| length.parse().unwrap());
+      let mut body = vec![0; length];
+      stream.read_exact(&mut body).unwrap();
+      stream
+        .get_mut()
+        .write_all(
+          b"HTTP/1.1 200 OK\r\nX-Reply: yes\r\nContent-Length: 4\r\nConnection: close\r\n\r\nab",
+        )
+        .unwrap();
+      receiver.recv().unwrap();
+      stream.get_mut().write_all(b"cd").unwrap();
+      (head, body)
+    });
+
+    let fetcher = BoardFetcher::new(BoardType::Giko);
+    let mut response = futures::executor::block_on(fetcher.fetch(
+      Method::Post,
+      &url,
+      false,
+      Some([("X-Test", "one")]),
+      Some(&b"key=value"[..]),
+    ))
+    .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.header("x-reply"), Some("yes"));
+    assert_eq!(
+      futures::executor::block_on(response.chunk()).unwrap(),
+      Some(b"ab".to_vec())
+    );
+    assert_eq!(request_queue().state().in_flight, 1);
+    sender.send(()).unwrap();
+    assert_eq!(
+      futures::executor::block_on(response.bytes()).unwrap(),
+      b"cd"
+    );
+    assert_eq!(request_queue().state().in_flight, 0);
+
+    let (head, body) = server.join().unwrap();
+    assert!(
+      head.starts_with("post /test/bbs.cgi http/1.1\r\n"),
+      "{head}"
+    );
+    assert!(head.contains("\r\nx-test: one\r\n"), "{head}");
+    let user_agent = BoardType::Giko.user_agent().to_ascii_lowercase();
+    assert_eq!(head.matches("user-agent:").count(), 1, "{head}");
+    assert!(
+      head.contains(&format!("\r\nuser-agent: {user_agent}\r\n")),
+      "{head}"
+    );
+    assert_eq!(body, b"key=value");
+  }
+
+  #[test]
+  fn a_slow_body_is_read_and_a_stalled_one_times_out() {
+    const READ_TIMEOUT: Duration = Duration::from_millis(500);
+    const PARTS: usize = 8;
+    let (sender, receiver) = std::sync::mpsc::channel::<()>();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    // Sends all but the last byte, slowly, and then keeps the connection open.
+    let server = std::thread::spawn(move || {
+      let mut stream = BufReader::new(listener.accept().unwrap().0);
+      let mut head = String::new();
+      while !head.ends_with("\r\n\r\n") {
+        assert_ne!(stream.read_line(&mut head).unwrap(), 0);
+      }
+      let stream = stream.get_mut();
+      write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+        PARTS + 1
+      )
+      .unwrap();
+      for _ in 0..PARTS {
+        std::thread::sleep(Duration::from_millis(100));
+        stream.write_all(b"a").unwrap();
+      }
+      receiver.recv().unwrap();
+    });
+
+    let request = {
+      let _guard = runtime().enter();
+      ReqwestHttp::new(READ_TIMEOUT).stop_redirects.get(url)
+    };
+    let started = std::time::Instant::now();
+    let mut response =
+      futures::executor::block_on(runtime().spawn(async move { request.send().await }))
+        .unwrap()
+        .unwrap();
+    let mut size = 0;
+    while size < PARTS {
+      let chunk = futures::executor::block_on(next_chunk(&mut response)).unwrap();
+      size += chunk.expect("more of the body").len();
+    }
+    assert!(started.elapsed() > READ_TIMEOUT);
+    let err = futures::executor::block_on(next_chunk(&mut response)).unwrap_err();
+    assert!(err.is_timeout(), "{err:?}");
+
+    sender.send(()).unwrap();
+    server.join().unwrap();
   }
 }

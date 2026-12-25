@@ -1,6 +1,6 @@
 use crate::{
   AttrsExt, Board, BoardContext, BoardType, Empty, Error, Fetcher, Post, PostField, QueryExpr,
-  QueryOrder, QueryTable,
+  QueryOrder, QueryTable, Validators,
 };
 
 /// The `threads` table.
@@ -291,14 +291,23 @@ impl<T: AttrsExt> Thread<T> {
       Board::<B>::get(bcx, self.board_set_id(), self.board_id())?.ok_or(Error::BoardNotFound)?;
     let fetcher = bcx.fetcher(&board_type);
     match board_type {
-      BoardType::Giko => crate::giko::fetch_posts(&fetcher, &board, self)
-        .await
-        .map(|(posts, _)| posts),
+      BoardType::Giko => {
+        crate::giko::fetch_posts(&fetcher, &board, self, &Validators::default()).await
+      }
     }
+    // Without validators there is nothing to be unchanged from.
+    .map(|fetched| fetched.map(|fetched| fetched.posts).unwrap_or_default())
   }
 
   /// Fetches the thread's posts, stores them, and updates the thread's post count.
-  pub async fn update_posts<B, P, F, C>(&self, bcx: &BoardContext<F>) -> Result<Vec<Post<P>>, Error>
+  ///
+  /// Returns `None`, and stores nothing, when the server says that the thread has not changed since
+  /// `bcx` last stored it. That needs a [`Fetcher`] that sends the request headers and
+  /// returns the response headers.
+  pub async fn update_posts<B, P, F, C>(
+    &self,
+    bcx: &BoardContext<F>,
+  ) -> Result<Option<Vec<Post<P>>>, Error>
   where
     B: AttrsExt,
     P: AttrsExt,
@@ -315,30 +324,44 @@ impl<T: AttrsExt> Thread<T> {
             .and(QueryExpr::field(PostField::ThreadId).eq(self.id())),
         ),
         Some(&[QueryOrder::asc(PostField::Position)]),
-      );
+      )
+      .map(Some);
     }
+    // Without stored posts the dat is needed whether it changed or not.
+    let validators = stored
+      .and_then(|stored| stored.fetched_post_count())
+      .and_then(|_| bcx.dat_validators.borrow().get(&self.id()).cloned())
+      .unwrap_or_default();
     let board_type = crate::store::board_set::board_type(bcx.connection(), self.board_set_id())?
       .ok_or(Error::BoardSetNotFound)?;
     let board =
       Board::<B>::get(bcx, self.board_set_id(), self.board_id())?.ok_or(Error::BoardNotFound)?;
     let fetcher = bcx.fetcher(&board_type);
-    let (posts, archived) = match board_type {
-      BoardType::Giko => crate::giko::fetch_posts(&fetcher, &board, self).await?,
+    let fetched = match board_type {
+      BoardType::Giko => crate::giko::fetch_posts(&fetcher, &board, self, &validators).await?,
     };
-    println!("Post::update_posts post count {}", posts.len());
-    let posts = crate::store::post::upsert(bcx.connection(), posts)?;
+    let Some(fetched) = fetched else {
+      println!("Thread::update_posts not modified");
+      return Ok(None);
+    };
+    println!("Thread::update_posts post count {}", fetched.posts.len());
+    let posts = crate::store::post::upsert(bcx.connection(), fetched.posts)?;
     crate::store::thread::update_from_posts::<T>(bcx.connection(), self.board_id(), self.id())?;
-    if archived {
+    if fetched.is_archived {
       crate::store::thread::set_archived(bcx.connection(), self.board_id(), self.id())?;
     }
-    Ok(posts)
+    bcx
+      .dat_validators
+      .borrow_mut()
+      .insert(self.id(), fetched.validators);
+    Ok(Some(posts))
   }
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::test_support::{TestContext, context};
+  use crate::test_support::{FileServer, TestContext, context, ready};
   use crate::{AttrsExpr, AttrsPath, QueryField, SortDirection};
 
   const SEED: &str = r#"
@@ -379,6 +402,46 @@ mod tests {
       .iter()
       .map(Thread::id)
       .collect()
+  }
+
+  #[test]
+  fn update_posts_skips_an_unchanged_thread() {
+    let server = FileServer::new(b"n<>m<>2020/01/01 12:00:00<>body<>title\n");
+    let dir = tempfile::tempdir().unwrap();
+    let bcx = BoardContext::try_new(
+      dir.path().join("boards.db"),
+      std::time::Duration::from_secs(1),
+      |_: &BoardType| server.clone(),
+    )
+    .unwrap();
+    bcx
+      .connection()
+      .execute_batch(
+        "INSERT INTO board_sets (id, position, board_type, title) VALUES (1, 0, 'giko', 'set');
+        INSERT INTO boards (id, board_set_id, key, title, server)
+          VALUES (1, 1, 'news', 'News', 'example.com');
+        INSERT INTO threads (id, board_id, key, created_at, fetched_at)
+          VALUES (1, 1, '1577847600', 0, 0);",
+      )
+      .unwrap();
+    let thread = Thread::<Empty>::get(&bcx, 1, 1, 1).unwrap().unwrap();
+    // Number of posts returned, or `None` for an unchanged thread.
+    let update = || {
+      ready(thread.update_posts::<Empty, Empty, _, _>(&bcx))
+        .unwrap()
+        .map(|posts| posts.len())
+    };
+
+    assert_eq!(update(), Some(1));
+    assert_eq!(update(), None);
+    // `Last-Modified` stays the same, so only the `ETag` tells the change.
+    server.set_etag("\"b\"");
+    assert_eq!(update(), Some(1));
+    assert_eq!(update(), None);
+    // The posts are gone, so they are read again.
+    bcx.connection().execute("DELETE FROM posts", []).unwrap();
+    assert_eq!(update(), Some(1));
+    assert_eq!(server.statuses(), [200, 304, 200, 304, 200]);
   }
 
   #[test]

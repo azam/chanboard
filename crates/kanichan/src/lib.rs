@@ -11,11 +11,16 @@
 //!
 //! # Implementing a fetcher with reqwest
 //!
-//! kanichan does no HTTP itself. A [`Fetcher`] returns the status and the raw body, and follows
+//! kanichan does no HTTP itself. A [`Fetcher`] returns a [`Response`] with the status and the raw body, and follows
 //! redirects only when asked, because a thread fetch treats a redirect as a moved thread.
 //!
+//! A fetcher that sends the request headers and returns the response headers lets
+//! [`Board::update_threads`] and [`Thread::update_posts`] skip what has not changed.
+//!
 //! ```no_run
-//! use kanichan::{BytesResponse, Error, Fetcher};
+//! use std::io::Read;
+//!
+//! use kanichan::{Error, Fetcher, Method, Response};
 //!
 //! struct ReqwestFetcher {
 //!   follow: reqwest::Client,
@@ -35,22 +40,58 @@
 //!   }
 //! }
 //!
-//! impl Fetcher for ReqwestFetcher {
-//!   type Res = BytesResponse;
+//! struct ReqwestResponse(reqwest::Response);
 //!
-//!   async fn fetch(&self, url: &str, follow_redirects: bool) -> Result<BytesResponse, Error> {
+//! impl Response for ReqwestResponse {
+//!   fn status(&self) -> u16 {
+//!     self.0.status().as_u16()
+//!   }
+//!
+//!   fn headers(&self) -> impl Iterator<Item = (&str, &str)> {
+//!     self
+//!       .0
+//!       .headers()
+//!       .iter()
+//!       .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
+//!   }
+//!
+//!   async fn chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
+//!     let chunk = self.0.chunk().await;
+//!     chunk
+//!       .map(|chunk| chunk.map(|chunk| chunk.to_vec()))
+//!       .map_err(|err| Error::Fetch(err.to_string()))
+//!   }
+//! }
+//!
+//! impl Fetcher for ReqwestFetcher {
+//!   type Res = ReqwestResponse;
+//!
+//!   async fn fetch(
+//!     &self,
+//!     method: Method,
+//!     url: &str,
+//!     follow_redirects: bool,
+//!     headers: Option<impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)> + Send>,
+//!     body: Option<impl Read + Send>,
+//!   ) -> Result<ReqwestResponse, Error> {
 //!     let client = if follow_redirects { &self.follow } else { &self.no_follow };
-//!     let response = client
-//!       .get(url)
+//!     let mut request = match method {
+//!       Method::Get => client.get(url),
+//!       Method::Post => client.post(url),
+//!     };
+//!     for (name, value) in headers.into_iter().flatten() {
+//!       request = request.header(name.as_ref(), value.as_ref());
+//!     }
+//!     if let Some(mut body) = body {
+//!       let mut bytes = Vec::new();
+//!       body.read_to_end(&mut bytes)?;
+//!       request = request.body(bytes);
+//!     }
+//!     request
 //!       .send()
 //!       .await
-//!       .map_err(|err| Error::Fetch(err.to_string()))?;
-//!     let status = response.status().as_u16();
-//!     let body = response
-//!       .bytes()
-//!       .await
-//!       .map_err(|err| Error::Fetch(err.to_string()))?;
-//!     Ok(BytesResponse::new(status, body.to_vec()))
+//!       .map(ReqwestResponse)
+//!       .map_err(|err| Error::Fetch(err.to_string()))
 //!   }
 //! }
 //! ```
@@ -65,11 +106,27 @@
 //!   AttrsExpr, AttrsExt, Board, BoardContext, BoardType, Error, QueryExpr, QueryOrder, Thread,
 //!   ThreadTable,
 //! };
-//! # use kanichan::{BytesResponse, Fetcher};
+//! # use kanichan::{Fetcher, Method, Response};
+//! # struct NoResponse;
+//! # impl Response for NoResponse {
+//! #   fn status(&self) -> u16 {
+//! #     404
+//! #   }
+//! #   async fn chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
+//! #     Ok(None)
+//! #   }
+//! # }
 //! # struct NoFetcher;
 //! # impl Fetcher for NoFetcher {
-//! #   type Res = BytesResponse;
-//! #   async fn fetch(&self, url: &str, _: bool) -> Result<BytesResponse, Error> {
+//! #   type Res = NoResponse;
+//! #   async fn fetch(
+//! #     &self,
+//! #     _: Method,
+//! #     url: &str,
+//! #     _: bool,
+//! #     _: Option<impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)> + Send>,
+//! #     _: Option<impl std::io::Read + Send>,
+//! #   ) -> Result<NoResponse, Error> {
 //! #     Err(Error::Fetch(url.to_string()))
 //! #   }
 //! # }
@@ -120,6 +177,7 @@ mod board;
 mod board_set;
 mod category;
 mod category_board;
+mod fetch;
 mod giko;
 mod import;
 mod post;
@@ -130,8 +188,9 @@ mod test_support;
 mod thread;
 
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt::Display;
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -144,6 +203,8 @@ pub use crate::board::{Board, BoardField, BoardTable};
 pub use crate::board_set::{BoardSet, BoardSetField, BoardSetTable};
 pub use crate::category::{Category, CategoryField, CategoryTable};
 pub use crate::category_board::{CategoryBoard, CategoryBoardField, CategoryBoardTable};
+pub use crate::fetch::{Fetcher, Method, Response};
+pub(crate) use crate::fetch::{NO_BODY, NO_HEADERS, Validators};
 pub use crate::post::{Post, PostField, PostTable};
 pub use crate::query::{QueryExpr, QueryField, QueryOrder, QueryTable};
 pub use crate::thread::{Thread, ThreadField, ThreadTable};
@@ -413,6 +474,10 @@ pub struct BoardContext<F> {
   busy_timeout: Duration,
   connection: Connection,
   fetcher_supplier: F,
+  /// Validators of the last stored `subject.txt` of each board, by board id.
+  subject_validators: RefCell<HashMap<i64, Validators>>,
+  /// Validators of the last stored dat of each thread, by thread id.
+  dat_validators: RefCell<HashMap<i64, Validators>>,
 }
 
 impl<F, C> BoardContext<F>
@@ -431,6 +496,8 @@ where
       busy_timeout,
       connection: store::init(boards_file.as_ref(), busy_timeout)?,
       fetcher_supplier,
+      subject_validators: RefCell::default(),
+      dat_validators: RefCell::default(),
     })
   }
 
@@ -555,68 +622,6 @@ impl TryFrom<u8> for ImportType {
       Self::KEY_BBSMENU => Ok(Self::BbsMenu),
       _ => Err(Error::InvalidImportType),
     }
-  }
-}
-
-// Fetcher
-
-/// HTTP used by board fetches. Callers own the client.
-pub trait Fetcher: Send + Sync {
-  /// Response type returned by [`Fetcher::fetch`].
-  type Res: Response;
-
-  /// Fetches `url`. Redirects are followed only when `follow_redirects` is true.
-  fn fetch<'a>(
-    &'a self,
-    url: &'a str,
-    follow_redirects: bool,
-  ) -> impl Future<Output = Result<Self::Res, Error>> + Send + 'a;
-}
-
-impl<T> Fetcher for &T
-where
-  T: Fetcher + ?Sized,
-{
-  type Res = T::Res;
-
-  /// Fetches `url`. Redirects are followed only when `follow_redirects` is true.
-  fn fetch<'a>(
-    &'a self,
-    url: &'a str,
-    follow_redirects: bool,
-  ) -> impl Future<Output = Result<Self::Res, Error>> + Send + 'a {
-    (*self).fetch(url, follow_redirects)
-  }
-}
-
-/// Response returned by [`Fetcher::fetch`].
-pub trait Response: Send {
-  /// HTTP status code.
-  fn status(&self) -> u16;
-  /// Raw response body.
-  fn body(self) -> Vec<u8>;
-}
-
-/// A [`Response`] made of a status code and a body.
-pub struct BytesResponse {
-  status: u16,
-  body: Vec<u8>,
-}
-
-impl BytesResponse {
-  /// A response with `status` and `body`.
-  pub fn new(status: u16, body: Vec<u8>) -> Self {
-    Self { status, body }
-  }
-}
-
-impl Response for BytesResponse {
-  fn status(&self) -> u16 {
-    self.status
-  }
-
-  fn body(self) -> Vec<u8> {
-    self.body
   }
 }
 

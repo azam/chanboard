@@ -1,6 +1,6 @@
 use crate::{
   AttrsExt, BoardContext, BoardType, Empty, Error, Fetcher, QueryExpr, QueryOrder, QueryTable,
-  Thread,
+  Thread, Validators,
 };
 
 /// The `boards` table.
@@ -197,28 +197,50 @@ impl<T: AttrsExt> Board<T> {
       .ok_or(Error::BoardSetNotFound)?;
     let fetcher = bcx.fetcher(&board_type);
     match board_type {
-      BoardType::Giko => crate::giko::fetch_threads(&fetcher, self).await,
+      BoardType::Giko => crate::giko::fetch_threads(&fetcher, self, &Validators::default()).await,
     }
+    // Without validators there is nothing to be unchanged from.
+    .map(|fetched| fetched.map(|(threads, _)| threads).unwrap_or_default())
   }
 
   /// Fetches the board's thread list and stores it.
+  ///
+  /// Returns `None`, and stores nothing, when the server says that the list has not changed since
+  /// `bcx` last stored it. That needs a [`Fetcher`] that sends the request headers and returns the
+  /// response headers.
   pub async fn update_threads<U, F, C>(
     &self,
     bcx: &BoardContext<F>,
-  ) -> Result<Vec<Thread<U>>, Error>
+  ) -> Result<Option<Vec<Thread<U>>>, Error>
   where
     U: AttrsExt,
     F: Fn(&BoardType) -> C,
     C: Fetcher,
   {
+    // Without stored threads the list is needed whether it changed or not.
+    let validators = if self.threads_count(bcx)? > 0 {
+      bcx.subject_validators.borrow().get(&self.id()).cloned()
+    } else {
+      None
+    }
+    .unwrap_or_default();
     let board_type = crate::store::board_set::board_type(bcx.connection(), self.board_set_id())?
       .ok_or(Error::BoardSetNotFound)?;
     let fetcher = bcx.fetcher(&board_type);
-    let threads = match board_type {
-      BoardType::Giko => crate::giko::fetch_threads(&fetcher, self).await?,
+    let fetched = match board_type {
+      BoardType::Giko => crate::giko::fetch_threads(&fetcher, self, &validators).await?,
     };
-    println!("update_threads: {}", threads.len());
-    crate::store::thread::upsert(bcx.connection(), threads)
+    let Some((threads, validators)) = fetched else {
+      println!("Board::update_threads: not modified");
+      return Ok(None);
+    };
+    println!("Board::update_threads: {}", threads.len());
+    let threads = crate::store::thread::upsert(bcx.connection(), threads)?;
+    bcx
+      .subject_validators
+      .borrow_mut()
+      .insert(self.id(), validators);
+    Ok(Some(threads))
   }
 
   /// Number of stored threads of this board.
@@ -234,7 +256,7 @@ impl<T: AttrsExt> Board<T> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::test_support::{TestContext, context};
+  use crate::test_support::{FileServer, TestContext, context, ready};
   use crate::{AttrsExpr, AttrsPath, QueryField, SortDirection};
 
   const SEED: &str = r#"
@@ -265,6 +287,38 @@ mod tests {
       .iter()
       .map(Board::id)
       .collect()
+  }
+
+  #[test]
+  fn update_threads_skips_an_unchanged_board() {
+    let server = FileServer::new(b"1577847600.dat<>title (1)\n");
+    let dir = tempfile::tempdir().unwrap();
+    let bcx = BoardContext::try_new(
+      dir.path().join("boards.db"),
+      std::time::Duration::from_secs(1),
+      |_: &BoardType| server.clone(),
+    )
+    .unwrap();
+    bcx.connection().execute_batch(SEED).unwrap();
+    let board = Board::<Empty>::get(&bcx, 1, 1).unwrap().unwrap();
+    // Number of threads returned, or `None` for an unchanged board.
+    let update = || {
+      ready(board.update_threads::<Empty, _, _>(&bcx))
+        .unwrap()
+        .map(|threads| threads.len())
+    };
+
+    assert_eq!(update(), Some(1));
+    assert_eq!(update(), None);
+    assert_eq!(board.threads_count(&bcx).unwrap(), 1);
+    // `Last-Modified` stays the same, so only the `ETag` tells the change.
+    server.set_etag("\"b\"");
+    assert_eq!(update(), Some(1));
+    assert_eq!(update(), None);
+    // The threads are gone, so they are read again.
+    bcx.connection().execute("DELETE FROM threads", []).unwrap();
+    assert_eq!(update(), Some(1));
+    assert_eq!(server.statuses(), [200, 304, 200, 304, 200]);
   }
 
   #[test]

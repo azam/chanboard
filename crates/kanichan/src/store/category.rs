@@ -1,4 +1,4 @@
-use rusqlite::{Connection, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
 use crate::store::{attrs, attrs_to_blob, query_clauses, required_u64};
 use crate::{AttrsExt, Category, CategoryTable, Error, QueryExpr, QueryOrder};
@@ -60,6 +60,46 @@ pub fn delete<T: AttrsExt>(conn: &Connection, id: i64) -> Result<Category<T>, Er
       },
     )
     .map_err(Error::from)
+}
+
+pub(crate) fn set_attrs<T: AttrsExt>(
+  conn: &Connection,
+  id: i64,
+  attrs_value: Option<&T>,
+) -> Result<Option<Category<T>>, Error> {
+  conn
+    .query_one(
+      "UPDATE categories SET attrs = ?2
+      WHERE id = ?1
+      RETURNING board_set_id, id, position, title, attrs",
+      params![id, attrs_to_blob(attrs_value)?],
+      try_map_row,
+    )
+    .optional()
+    .map_err(Error::from)
+}
+
+pub(crate) fn get<T: AttrsExt>(conn: &Connection, id: i64) -> Result<Option<Category<T>>, Error> {
+  conn
+    .query_one(
+      "SELECT board_set_id, id, position, title, attrs
+      FROM categories
+      WHERE id = ?1",
+      params![id],
+      try_map_row,
+    )
+    .optional()
+    .map_err(Error::from)
+}
+
+fn try_map_row<T: AttrsExt>(row: &Row<'_>) -> rusqlite::Result<Category<T>> {
+  Ok(Category::new(
+    row.get(0)?,
+    row.get(1)?,
+    required_u64(row, 2)?,
+    row.get(3)?,
+    attrs(row, 4)?,
+  ))
 }
 
 pub(crate) fn query<T: AttrsExt>(
@@ -157,5 +197,30 @@ mod tests {
         .collect::<Vec<_>>(),
       [Some("News"), Some("Talk")]
     );
+  }
+
+  #[test]
+  fn set_attrs_replaces_the_attrs() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let conn = init(&dir.path().join("boards.db"), Duration::from_secs(1)).unwrap();
+    conn
+      .execute(
+        "INSERT INTO board_sets (position, board_type, title) VALUES (0, 'giko', 'set')",
+        [],
+      )
+      .unwrap();
+    conn
+      .execute(
+        "INSERT INTO categories (id, board_set_id, position, title) VALUES (1, 1, 0, 'News')",
+        [],
+      )
+      .unwrap();
+
+    let blob = crate::Blob::new(vec![1, 2]);
+    let updated = set_attrs(&conn, 1, Some(&blob)).unwrap().unwrap();
+    assert_eq!(updated.attrs(), Some(&blob));
+    assert_eq!(get(&conn, 1).unwrap(), Some(updated));
+    assert!(set_attrs(&conn, 9, Some(&blob)).unwrap().is_none());
+    assert!(get::<Empty>(&conn, 9).unwrap().is_none());
   }
 }

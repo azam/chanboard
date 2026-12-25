@@ -1,10 +1,11 @@
 use std::str::FromStr;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::form::{field, h_form};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputState, NumberInput};
 use gpui_kit::component::select::{Select, SelectState};
-use gpui_kit::component::{IndexPath, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{Icon, IndexPath, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::{
   AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
   ParentElement, Render, SharedString, Styled, Task, WeakEntity, Window, WindowBounds,
@@ -14,7 +15,7 @@ use icu::locale::Locale;
 use unic_langid::LanguageIdentifier;
 
 use crate::actions;
-use crate::config::ThumbnailSize;
+use crate::config::{Config, ThumbnailSize};
 use crate::html::LinkDetection;
 use crate::http::USER_AGENT_DEFAULT;
 use crate::labels::{AVAILABLE_LANGS, AVAILABLE_LOCALES, lang_local_name, locale_local_name};
@@ -36,6 +37,7 @@ pub(crate) struct Settings {
   thumbnail_sizes: Vec<(ThumbnailSize, SharedString)>,
   thumbnail_size_state: Entity<SelectState<Vec<SharedString>>>,
   image_user_agent_state: Entity<InputState>,
+  threads_reload_interval_state: Entity<InputState>,
 }
 
 impl Settings {
@@ -196,6 +198,33 @@ impl Settings {
       )
       .searchable(false)
     });
+    let threads_reload_interval_secs = session
+      .read_with(cx, |session, _| {
+        session.config().threads_reload_interval_secs
+      })
+      .ok()
+      .flatten();
+    let threads_reload_interval_state = cx.new(|cx| {
+      let state = InputState::new(window, cx)
+        .placeholder(Config::DEFAULT_THREADS_RELOAD_INTERVAL_SECS.to_string())
+        .validate(|text, _| {
+          let text = text.trim();
+          if text.is_empty() {
+            return true;
+          }
+          let Ok(value) = u64::from_str(text) else {
+            return false;
+          };
+          value <= Config::MAX_THREADS_RELOAD_INTERVAL_SECS
+        })
+        .step(1.)
+        .min(0.)
+        .max(Config::MAX_THREADS_RELOAD_INTERVAL_SECS as f64);
+      match threads_reload_interval_secs {
+        Some(value) => state.default_value(value.to_string()),
+        None => state,
+      }
+    });
     let focus = cx.focus_handle();
     focus.focus(window, cx);
     cx.new(|_| Self {
@@ -213,6 +242,7 @@ impl Settings {
       thumbnail_sizes,
       thumbnail_size_state,
       image_user_agent_state,
+      threads_reload_interval_state,
     })
   }
 
@@ -314,6 +344,13 @@ impl Settings {
   }
 
   fn render_sections(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    let threads_reload_interval_secs =
+      parse_interval_secs(&self.threads_reload_interval_state.read(cx).value());
+    let threads_reload_interval_label = if threads_reload_interval_secs == Some(0) {
+      "threads_reload_interval-disabled"
+    } else {
+      "threads_reload_interval"
+    };
     let (
       save_label,
       cancel_label,
@@ -327,6 +364,7 @@ impl Settings {
       link_detection_label,
       thumbnail_size_label,
       image_user_agent_label,
+      threads_reload_interval_label,
     ) = label!(
       self.session,
       cx,
@@ -341,7 +379,8 @@ impl Settings {
       "color_scheme",
       "link_detection",
       "thumbnail_size",
-      "image_user_agent"
+      "image_user_agent",
+      threads_reload_interval_label
     )
     .expect("failed getting labels");
     h_form()
@@ -371,9 +410,35 @@ impl Settings {
         ),
       )
       .child(
-        field()
-          .label(image_user_agent_label)
-          .child(Input::new(&self.image_user_agent_state).cleanable(true)),
+        field().label(image_user_agent_label).child(
+          Input::new(&self.image_user_agent_state)
+            .xsmall()
+            .cleanable(true),
+        ),
+      )
+      .child(
+        field().label(threads_reload_interval_label.clone()).child(
+          NumberInput::new(&self.threads_reload_interval_state)
+            .accessibility_label(threads_reload_interval_label)
+            .suffix(
+              // NOTE: NumberInput do have cleanable. This is copied over from clear_button.rs and Input
+              Button::new("clean")
+                .icon(Icon::new(IconName::Close))
+                .ghost()
+                .xsmall()
+                .text()
+                .tab_stop(false)
+                .on_click({
+                  let input_state = self.threads_reload_interval_state.clone();
+                  move |_, window, cx| {
+                    input_state.update(cx, |input_state, cx| {
+                      input_state.clean(window, cx);
+                    });
+                  }
+                })
+                .accessibility_label(default_label.clone()),
+            ),
+        ),
       )
       .child(
         field().label(lang_label).child(
@@ -445,6 +510,8 @@ impl Settings {
                   let image_user_agent = this.image_user_agent_state.read(cx).value();
                   let image_user_agent =
                     Some(image_user_agent.trim().to_string()).filter(|value| !value.is_empty());
+                  let threads_reload_interval_secs =
+                    parse_interval_secs(&this.threads_reload_interval_state.read(cx).value());
                   this.update_config(cx, |config| {
                     config.lang = lang;
                     config.locale = locale;
@@ -453,6 +520,7 @@ impl Settings {
                     config.link_detection = link_detection;
                     config.thumbnail_size = thumbnail_size;
                     config.image_user_agent = image_user_agent;
+                    config.threads_reload_interval_secs = threads_reload_interval_secs;
                   });
                   window.remove_window();
                 })),
@@ -489,5 +557,29 @@ impl Render for Settings {
       .child(TitleBar::new().child(title))
       .child(self.render_sections(window, cx))
       .on_action(cx.listener(|_, _: &actions::Close, window, _| window.remove_window()))
+  }
+}
+
+/// Seconds of an input. An empty input is `None`, which stands for the default.
+fn parse_interval_secs(text: &str) -> Option<u64> {
+  let interval_secs = text.trim().parse::<u64>().ok()?;
+  Some(interval_secs.min(Config::MAX_THREADS_RELOAD_INTERVAL_SECS))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn an_interval_is_read_from_the_input() {
+    for (text, expected) in [
+      ("", None),
+      ("0", Some(0)),
+      ("00", Some(0)),
+      (" 25 ", Some(25)),
+      ("99999", Some(Config::MAX_THREADS_RELOAD_INTERVAL_SECS)),
+    ] {
+      assert_eq!(parse_interval_secs(text), expected, "{text}");
+    }
   }
 }

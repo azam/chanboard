@@ -1,4 +1,4 @@
-use rusqlite::{Connection, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
 use crate::store::{attrs, attrs_to_blob, query_clauses, required_u64};
 use crate::{AttrsExt, CategoryBoard, CategoryBoardTable, Error, QueryExpr, QueryOrder};
@@ -76,6 +76,50 @@ pub fn delete<T: AttrsExt>(conn: &Connection, id: i64) -> Result<CategoryBoard<T
       },
     )
     .map_err(Error::from)
+}
+
+pub(crate) fn set_attrs<T: AttrsExt>(
+  conn: &Connection,
+  id: i64,
+  attrs_value: Option<&T>,
+) -> Result<Option<CategoryBoard<T>>, Error> {
+  let changed = conn.execute(
+    "UPDATE category_boards SET attrs = ?2 WHERE id = ?1",
+    params![id, attrs_to_blob(attrs_value)?],
+  )?;
+  if changed == 0 {
+    return Ok(None);
+  }
+  get(conn, id)
+}
+
+pub(crate) fn get<T: AttrsExt>(
+  conn: &Connection,
+  id: i64,
+) -> Result<Option<CategoryBoard<T>>, Error> {
+  conn
+    .query_one(
+      "SELECT categories.board_set_id, category_boards.category_id, category_boards.board_id,
+        category_boards.id, category_boards.position, category_boards.attrs
+      FROM category_boards
+      JOIN categories ON categories.id = category_boards.category_id
+      WHERE category_boards.id = ?1",
+      params![id],
+      try_map_row,
+    )
+    .optional()
+    .map_err(Error::from)
+}
+
+fn try_map_row<T: AttrsExt>(row: &Row<'_>) -> rusqlite::Result<CategoryBoard<T>> {
+  Ok(CategoryBoard::new(
+    row.get(0)?,
+    row.get(1)?,
+    row.get(2)?,
+    row.get(3)?,
+    required_u64(row, 4)?,
+    attrs(row, 5)?,
+  ))
 }
 
 pub(crate) fn query<T: AttrsExt>(
@@ -193,5 +237,27 @@ mod tests {
       [1, 2]
     );
     assert_eq!(matched[0].board_set_id(), 1);
+  }
+
+  #[test]
+  fn set_attrs_replaces_the_attrs() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let conn = init(&dir.path().join("boards.db"), Duration::from_secs(1)).unwrap();
+    conn
+      .execute_batch(
+        "INSERT INTO board_sets (position, board_type, title) VALUES (0, 'giko', 'set');
+         INSERT INTO boards (board_set_id, key, title) VALUES (1, 'news', 'News');
+         INSERT INTO categories (board_set_id, position, title) VALUES (1, 0, 'Cat');
+         INSERT INTO category_boards (id, category_id, board_id, position) VALUES (1, 1, 1, 0);",
+      )
+      .unwrap();
+
+    let blob = crate::Blob::new(vec![1, 2]);
+    let updated = set_attrs(&conn, 1, Some(&blob)).unwrap().unwrap();
+    assert_eq!(updated.attrs(), Some(&blob));
+    assert_eq!(updated.board_set_id(), 1);
+    assert_eq!(get(&conn, 1).unwrap(), Some(updated));
+    assert!(set_attrs(&conn, 9, Some(&blob)).unwrap().is_none());
+    assert!(get::<Empty>(&conn, 9).unwrap().is_none());
   }
 }

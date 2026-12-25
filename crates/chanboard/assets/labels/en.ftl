@@ -261,6 +261,11 @@ thumbnail_size-large = Large (320x320)
 ## Image user agent
 image_user_agent = Image user agent
 
+## Threads reload interval
+threads_reload_interval = Thread list reload (seconds)
+# Shown instead when the interval is 0.
+threads_reload_interval-disabled = { threads_reload_interval } (disabled)
+
 ## Color scheme
 color_scheme = Color scheme
 color_scheme-light = Light

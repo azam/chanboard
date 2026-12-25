@@ -1,7 +1,7 @@
 use std::fs::{create_dir_all, read_to_string};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use gpui_kit::component::{Theme, ThemeMode};
@@ -13,16 +13,17 @@ use kanichan::{BoardContext, BoardId, BoardType, Fetcher, SortDirection, ThreadI
 use crate::app::{BOARDS_FILE, Boards, BoxedFetcher, CONFIG_FILE, STATE_FILE};
 use crate::config::Config;
 use crate::error::Error;
-use crate::events::{
-  BoardEvent, BoardSetEvent, ConfigEvent, JobsEvent, PostEvent, StateEvent, ThreadEvent,
-};
-use crate::http::{AppFetcher, BoardFetcher};
+use crate::events::{BoardEvent, BoardSetEvent, ConfigEvent, PostEvent, StateEvent, ThreadEvent};
+use crate::http::BoardFetcher;
 use crate::jobs::Jobs;
 use crate::labels::{DateTimeFormat, LabelId, Labels};
 use crate::state::State;
 use crate::types::{Board, BoardSet, Thread};
-use crate::ui::main::Main;
 use crate::ui::threads::ThreadsColumns;
+use crate::utils::ThrottledExecutor;
+
+/// The state changes many times a second while a window or a column is resized.
+const SAVE_STATE_INTERVAL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
 pub(crate) struct Session {
@@ -32,13 +33,15 @@ pub(crate) struct Session {
   // state
   config: Config,
   state: State,
+  /// The state that `state_writer` writes, shared with its background thread.
+  state_to_save: Arc<Mutex<State>>,
+  state_writer: ThrottledExecutor,
   // entities
   pub(crate) labels: Entity<Labels>,
   pub(crate) boards: Entity<Boards>,
   /// Set once the session exists, since the jobs listen to it.
   pub(crate) jobs: OnceLock<Entity<Jobs>>,
   // main
-  pub(crate) main: OnceLock<Entity<Main>>,
   pub(crate) main_handle: OnceLock<AnyWindowHandle>,
 }
 
@@ -50,9 +53,7 @@ impl Session {
   ) -> Result<Session, Error> {
     let config = Self::load_config(&config_dir.join(CONFIG_FILE))?;
     let labels = Labels::try_new(config.lang.clone(), config.locale.clone(), cx)?;
-    let http = cx.http_client();
-    let fetcher: BoxedFetcher =
-      Box::new(move |board_type| BoardFetcher::new(AppFetcher::new(http.clone()), *board_type));
+    let fetcher: BoxedFetcher = Box::new(move |board_type| BoardFetcher::new(*board_type));
     let boards =
       BoardContext::try_new(data_dir.join(BOARDS_FILE), Duration::from_secs(10), fetcher)?;
 
@@ -60,6 +61,23 @@ impl Session {
     if clear_missing_selection(&mut state, &boards)? {
       Self::save_state_inner(&state, &config_dir.join(STATE_FILE))?;
     }
+
+    let state_to_save = Arc::new(Mutex::new(state.clone()));
+    let state_writer =
+      ThrottledExecutor::new(SAVE_STATE_INTERVAL, cx.background_executor().clone(), {
+        let state = state_to_save.clone();
+        let path = config_dir.join(STATE_FILE);
+        move || {
+          let state = state.lock().expect("state lock").clone();
+          Self::save_state_inner(&state, &path)
+        }
+      });
+    // A change made just before quitting is still waiting to be written.
+    cx.on_app_quit(|session, _| {
+      session.state_writer.flush();
+      async {}
+    })
+    .detach();
 
     let labels = cx.new(|_| labels);
     let boards = cx.new(|_| Rc::new(boards));
@@ -69,10 +87,11 @@ impl Session {
       data_dir: data_dir.to_path_buf(),
       config,
       state,
+      state_to_save,
+      state_writer,
       labels,
       boards,
       jobs: OnceLock::new(),
-      main: OnceLock::new(),
       main_handle: OnceLock::new(),
     })
   }
@@ -81,23 +100,25 @@ impl Session {
 
   fn load_config(path: &Path) -> Result<Config, Error> {
     if !path.exists() {
-      return Self::save_config_inner(&Config::default(), path);
+      let config = Config::default();
+      Self::save_config_inner(&config, path)?;
+      return Ok(config);
     }
     let text = read_to_string(path)?;
     let value = toml::from_str::<Config>(&text)?;
     Ok(value)
   }
 
-  fn save_config_inner(config: &Config, path: &Path) -> Result<Config, Error> {
+  fn save_config_inner(config: &Config, path: &Path) -> Result<(), Error> {
     if let Some(dir) = path.parent() {
       create_dir_all(dir)?;
     }
-    let text = toml::to_string_pretty(&config)?;
+    let text = toml::to_string_pretty(config)?;
     std::fs::write(path, text)?;
-    Ok(config.clone())
+    Ok(())
   }
 
-  fn save_config(&self) -> Result<Config, Error> {
+  fn save_config(&self) -> Result<(), Error> {
     Self::save_config_inner(&self.config, &self.config_dir.join(CONFIG_FILE))
   }
 
@@ -113,12 +134,11 @@ impl Session {
     cx: &mut Context<Self>,
     update: impl FnOnce(&mut Config) -> R,
   ) -> R {
-    let mut config = self.config.clone();
-    let res = update(&mut config);
-    if config != self.config {
-      let previous = std::mem::replace(&mut self.config, config);
+    let previous = self.config.clone();
+    let res = update(&mut self.config);
+    if self.config != previous {
       self.apply_config(&previous, cx);
-      cx.emit(ConfigEvent::Updated(self.config.clone()));
+      cx.emit(ConfigEvent::Updated);
     }
     res
   }
@@ -140,34 +160,34 @@ impl Session {
     if mode != Theme::global(cx).mode {
       Theme::change(mode, None, cx);
     }
-
-    if let Some(main) = self.main.get() {
-      main.update(cx, |_, cx| cx.notify());
-    }
   }
 
   // State
 
   fn load_state(path: &Path) -> Result<State, Error> {
     if !path.exists() {
-      return Self::save_state_inner(&State::default(), path);
+      let state = State::default();
+      Self::save_state_inner(&state, path)?;
+      return Ok(state);
     }
     let text = read_to_string(path)?;
     let value = toml::from_str::<State>(&text)?;
     Ok(value)
   }
 
-  fn save_state_inner(state: &State, path: &Path) -> Result<State, Error> {
+  fn save_state_inner(state: &State, path: &Path) -> Result<(), Error> {
     if let Some(dir) = path.parent() {
       create_dir_all(dir)?;
     }
-    let text = toml::to_string_pretty(&state)?;
+    let text = toml::to_string_pretty(state)?;
     std::fs::write(path, text)?;
-    Ok(state.clone())
+    Ok(())
   }
 
-  fn save_state(&self) -> Result<State, Error> {
-    Self::save_state_inner(&self.state, &self.config_dir.join(STATE_FILE))
+  /// Writes the current state to its file within [`SAVE_STATE_INTERVAL`].
+  fn save_state(&self) {
+    *self.state_to_save.lock().expect("state lock") = self.state.clone();
+    self.state_writer.fire();
   }
 
   #[inline(always)]
@@ -175,21 +195,17 @@ impl Session {
     &self.state
   }
 
-  /// The only way to change the state. When `update` changes it, the state is saved and
-  /// [`StateEvent::Updated`] is emitted.
+  /// The only way to change the state. When `update` changes it, the state is saved shortly after,
+  /// and a [`StateEvent`] is emitted for a changed selection.
   pub(crate) fn update_state<R>(
     &mut self,
     cx: &mut Context<Self>,
     update: impl FnOnce(&mut State) -> R,
   ) -> R {
-    let mut state = self.state.clone();
-    let res = update(&mut state);
-    if state != self.state {
-      let previous = std::mem::replace(&mut self.state, state);
-      if let Err(err) = self.save_state() {
-        eprintln!("Session::update_state failed saving state: {err:#}");
-      }
-      cx.emit(StateEvent::Updated(self.state.clone()));
+    let previous = self.state.clone();
+    let res = update(&mut self.state);
+    if self.state != previous {
+      self.save_state();
       if self.state.selected_board != previous.selected_board {
         cx.emit(StateEvent::SelectedBoard(self.state.selected_board.clone()));
       }
@@ -332,18 +348,6 @@ impl Session {
     Thread::set_attrs(bcx, board_set_id, board_id, id, Some(attrs))?;
     self.updated_thread(thread_id, cx);
     Ok(())
-  }
-
-  pub(crate) fn pause_jobs(&mut self, cx: &mut Context<Self>) {
-    cx.emit(JobsEvent::Pause);
-  }
-
-  pub(crate) fn continue_jobs(&mut self, cx: &mut Context<Self>) {
-    cx.emit(JobsEvent::Continue);
-  }
-
-  pub(crate) fn clear_jobs(&mut self, cx: &mut Context<Self>) {
-    cx.emit(JobsEvent::Clear);
   }
 
   /// A board set was created, imported, or renamed, or its attributes changed.
@@ -534,11 +538,10 @@ impl EventEmitter<BoardEvent> for Session {}
 impl EventEmitter<BoardSetEvent> for Session {}
 impl EventEmitter<ThreadEvent> for Session {}
 impl EventEmitter<PostEvent> for Session {}
-impl EventEmitter<JobsEvent> for Session {}
 
 #[cfg(test)]
 mod tests {
-  use std::cell::RefCell;
+  use std::cell::{Cell, RefCell};
 
   use gpui_kit::{Subscription, TestAppContext};
   use kanichan::SortDirection;
@@ -551,8 +554,8 @@ mod tests {
     cx: TestAppContext,
     dir: TempDir,
     session: Entity<Session>,
-    config_events: Rc<RefCell<Vec<Config>>>,
-    state_events: Rc<RefCell<Vec<State>>>,
+    config_updates: Rc<Cell<usize>>,
+    state_events: Rc<RefCell<Vec<StateEvent>>>,
     _subscriptions: [Subscription; 2],
   }
 
@@ -561,22 +564,18 @@ mod tests {
     let dir = tempfile::tempdir().expect("temp dir");
     let config_dir = dir.path().join("config");
     let data_dir = dir.path().join("data");
-    let config_events = Rc::new(RefCell::new(Vec::new()));
+    let config_updates = Rc::new(Cell::new(0));
     let state_events = Rc::new(RefCell::new(Vec::new()));
     let (session, subscriptions) = cx.update(|app| {
       gpui_kit::init(app);
       let session = app.new(|cx| Session::try_new(&config_dir, &data_dir, cx).expect("session"));
       let config_subscription = app.subscribe(&session, {
-        let events = config_events.clone();
-        move |_, ConfigEvent::Updated(config), _| events.borrow_mut().push(config.clone())
+        let updates = config_updates.clone();
+        move |_, ConfigEvent::Updated, _| updates.set(updates.get() + 1)
       });
       let state_subscription = app.subscribe(&session, {
         let events = state_events.clone();
-        move |_, event, _| {
-          if let StateEvent::Updated(state) = event {
-            events.borrow_mut().push(state.clone());
-          }
-        }
+        move |_, event: &StateEvent, _| events.borrow_mut().push(event.clone())
       });
       (session, [config_subscription, state_subscription])
     });
@@ -584,7 +583,7 @@ mod tests {
       cx,
       dir,
       session,
-      config_events,
+      config_updates,
       state_events,
       _subscriptions: subscriptions,
     }
@@ -620,7 +619,7 @@ mod tests {
     };
     let current = f.cx.read(|app| f.session.read(app).config().clone());
     assert_eq!(current, expected);
-    assert_eq!(*f.config_events.borrow(), [expected.clone()]);
+    assert_eq!(f.config_updates.get(), 1);
     assert!(f.state_events.borrow().is_empty());
     assert_eq!(saved_config(&f.dir), expected);
   }
@@ -638,12 +637,34 @@ mod tests {
     assert_eq!(res, None);
     let current = f.cx.read(|app| f.session.read(app).config().clone());
     assert_eq!(current, Config::default());
-    assert!(f.config_events.borrow().is_empty());
+    assert_eq!(f.config_updates.get(), 0);
     assert_eq!(saved_config(&f.dir), Config::default());
   }
 
   #[test]
-  fn update_state_applies_a_change_emits_it_and_saves_it() {
+  fn update_state_emits_only_a_changed_selection() {
+    let f = fixture();
+    let board_id = BoardId::from((1, 2));
+    for _ in 0..2 {
+      f.cx.update(|app| {
+        f.session.update(app, |session, cx| {
+          session.update_state(cx, |state| {
+            state.selected_board = Some(board_id.clone());
+            state.posts_item_position += 1;
+          });
+        })
+      });
+    }
+    f.cx.run_until_parked();
+
+    assert_eq!(
+      *f.state_events.borrow(),
+      [StateEvent::SelectedBoard(Some(board_id))]
+    );
+  }
+
+  #[test]
+  fn update_state_applies_a_change_and_saves_it() {
     let f = fixture();
     let res = f.cx.update(|app| {
       f.session.update(app, |session, cx| {
@@ -660,9 +681,26 @@ mod tests {
     expected.threads_sort_direction = SortDirection::Asc;
     let current = f.cx.read(|app| f.session.read(app).state().clone());
     assert_eq!(current, expected);
-    assert_eq!(*f.state_events.borrow(), [expected.clone()]);
-    assert!(f.config_events.borrow().is_empty());
+    assert!(f.state_events.borrow().is_empty());
+    assert_eq!(f.config_updates.get(), 0);
+    assert_eq!(saved_state(&f.dir), State::default());
+    f.cx.executor().advance_clock(SAVE_STATE_INTERVAL);
+    f.cx.run_until_parked();
     assert_eq!(saved_state(&f.dir), expected);
+  }
+
+  #[test]
+  fn quitting_saves_a_state_that_is_still_waiting() {
+    let f = fixture();
+    f.cx.update(|app| {
+      f.session.update(app, |session, cx| {
+        session.update_state(cx, |state| state.posts_item_position = 7);
+      })
+    });
+    assert_eq!(saved_state(&f.dir), State::default());
+
+    f.cx.quit();
+    assert_eq!(saved_state(&f.dir).posts_item_position, 7);
   }
 
   #[test]

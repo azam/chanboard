@@ -145,6 +145,11 @@ thumbnail_size-large = 大 (320x320)
 ## 画像のユーザーエージェント
 image_user_agent = 画像のユーザーエージェント
 
+## スレッド一覧の再読み込み間隔
+threads_reload_interval = { -thread }一覧の再読み込み間隔(秒)
+# 間隔が 0 のときに表示
+threads_reload_interval-disabled = { threads_reload_interval } (無効)
+
 ## 配色
 color_scheme = 配色
 color_scheme-light = ライト

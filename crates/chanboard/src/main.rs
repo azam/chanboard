@@ -4,10 +4,10 @@ mod app;
 mod assets;
 mod config;
 mod error;
-pub(crate) mod events;
-pub(crate) mod html;
-pub(crate) mod http;
-pub(crate) mod images;
+mod events;
+mod html;
+mod http;
+mod images;
 mod labels;
 #[macro_use]
 mod macros;
@@ -15,8 +15,9 @@ mod jobs;
 mod session;
 mod state;
 mod theme;
-pub(crate) mod types;
+mod types;
 mod ui;
+mod utils;
 
 /// Actions
 pub(crate) mod actions {

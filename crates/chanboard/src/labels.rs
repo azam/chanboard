@@ -609,6 +609,14 @@ mod tests {
     assert_eq!(en.get("threads_table-title"), "Threads");
     assert_eq!(en.get("posts-title"), "Posts");
     assert_eq!(ja.get("boards_tree-delete_title"), "サイトを削除");
+    assert_eq!(
+      en.get("threads_reload_interval-disabled"),
+      "Thread list reload (seconds) (disabled)"
+    );
+    assert_eq!(
+      ja.get("threads_reload_interval-disabled"),
+      "スレ一覧の再読み込み間隔(秒) (無効)"
+    );
     let mut count_args = FluentArgs::new();
     count_args.set("count", 1);
     assert_eq!(

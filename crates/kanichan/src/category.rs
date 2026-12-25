@@ -126,6 +126,28 @@ impl<T: AttrsExt> Category<T> {
     crate::store::category::query(bcx.connection(), expr, order)
   }
 
+  /// Replaces the `attrs` of one category.
+  pub fn set_attrs<F, C>(
+    bcx: &BoardContext<F>,
+    id: i64,
+    attrs: Option<T>,
+  ) -> Result<Option<Self>, Error>
+  where
+    F: Fn(&BoardType) -> C,
+    C: Fetcher,
+  {
+    crate::store::category::set_attrs(bcx.connection(), id, attrs.as_ref())
+  }
+
+  /// The row with this id, or `None`.
+  pub fn get<F, C>(bcx: &BoardContext<F>, id: i64) -> Result<Option<Self>, Error>
+  where
+    F: Fn(&BoardType) -> C,
+    C: Fetcher,
+  {
+    crate::store::category::get(bcx.connection(), id)
+  }
+
   /// Deletes the row and returns it.
   pub fn delete<F, C>(&self, bcx: &BoardContext<F>) -> Result<Self, Error>
   where

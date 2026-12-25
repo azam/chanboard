@@ -88,7 +88,8 @@ impl Posts {
         });
       let _config_listener = cx.subscribe(
         &session,
-        |this: &mut Self, _, ConfigEvent::Updated(config), cx| {
+        |this: &mut Self, session, ConfigEvent::Updated, cx| {
+          let config = session.read(cx).config();
           let link_detection = config.resolve_link_detection();
           let thumbnail_size = config.resolve_thumbnail_size();
           if thumbnail_size != this.thumbnail_size {
@@ -106,17 +107,16 @@ impl Posts {
         },
       );
       let _thread_event_listener = cx.subscribe(&session, |this, _, evt: &ThreadEvent, cx| {
-        if let ThreadEvent::Updated(thread_id) = evt
-          && this.thread.as_ref().map(ThreadId::from).as_ref() == Some(thread_id)
+        let ThreadEvent::Updated(thread_id) = evt;
+        if this.thread.as_ref().map(ThreadId::from).as_ref() == Some(thread_id)
           && let Err(err) = this.reload_thread(cx)
         {
           eprintln!("Posts: failed reloading thread: {err:#}");
         }
       });
       let _post_event_listener = cx.subscribe(&session, |this, _, evt: &PostEvent, cx| {
-        if let PostEvent::Updated(thread_id) = evt
-          && this.thread.as_ref().map(ThreadId::from).as_ref() == Some(thread_id)
-        {
+        let PostEvent::Updated(thread_id) = evt;
+        if this.thread.as_ref().map(ThreadId::from).as_ref() == Some(thread_id) {
           this.load(cx).expect("error loading thread");
         }
       });
@@ -384,7 +384,8 @@ impl Posts {
       }) else {
         return;
       };
-      let Ok(_posts) = thread
+      // Nothing to reload when the thread has not changed.
+      let Ok(Some(_posts)) = thread
         .update_posts::<BoardAttrs, PostAttrs, _, _>(&bcx)
         .await
       else {
@@ -392,8 +393,11 @@ impl Posts {
       };
       let thread_id = ThreadId::from(thread);
       let _ = this.update(cx, |view, cx| {
-        view.update_session(cx, |session, cx| session.updated_thread(thread_id, cx));
-        view.load(cx).expect("failed loading posts");
+        // The listeners of these events reload this view.
+        view.update_session(cx, |session, cx| {
+          session.updated_thread(thread_id.clone(), cx);
+          session.updated_posts(thread_id, cx);
+        });
       });
     });
     self.update_task = Some(task);

@@ -4,7 +4,9 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::select;
-use gpui_kit::{App, AppContext, AsyncApp, Context, Entity, Subscription, Task, WeakEntity};
+use gpui_kit::{
+  App, AppContext, AsyncApp, Context, Entity, EventEmitter, Subscription, Task, WeakEntity,
+};
 use kanichan::{AttrsExpr, BoardId, BoardTable, QueryExpr, ThreadField, ThreadId, ThreadTable};
 
 use crate::app::Boards;
@@ -16,9 +18,12 @@ use crate::types::{
   update_interval,
 };
 
+/// A thread that was not found this many times in a row leaves the queue. A moved thread looks the
+/// same as a missing one, so once is not enough.
+const MAX_NOT_FOUND: u8 = 3;
+
 #[derive(Debug, Clone)]
 pub(crate) enum JobsStatus {
-  Stopped,
   Running,
   Paused,
 }
@@ -38,7 +43,8 @@ impl Job {
     }
   }
 
-  /// Runs the job, then emits the updated event of what it refreshed.
+  /// Runs the job, then emits the updated event of what it refreshed. An unchanged board or
+  /// thread emits nothing.
   async fn run(&self, session: &WeakEntity<Session>, cx: &mut AsyncApp) -> Result<(), Error> {
     let bcx = session.read_with(cx, |session, app| session.boards.read(app).clone())?;
     match self {
@@ -46,7 +52,10 @@ impl Job {
         let board = Board::get(&bcx, board_id.board_set_id(), board_id.id())?
           .ok_or(kanichan::Error::BoardNotFound)?;
         println!("Jobs::run update_threads: {:?}", &board);
-        board.update_threads::<ThreadAttrs, _, _>(&bcx).await?;
+        let threads = board.update_threads::<ThreadAttrs, _, _>(&bcx).await?;
+        if threads.is_none() {
+          return Ok(());
+        }
         let board_id = board_id.clone();
         session.update(cx, |session, cx| session.updated_board(board_id, cx))?;
       }
@@ -59,9 +68,12 @@ impl Job {
         )?
         .ok_or(kanichan::Error::ThreadNotFound)?;
         println!("Jobs::run update_posts: {:?}", &thread);
-        thread
+        let posts = thread
           .update_posts::<BoardAttrs, PostAttrs, _, _>(&bcx)
           .await?;
+        if posts.is_none() {
+          return Ok(());
+        }
         let thread_id = thread_id.clone();
         session.update(cx, |session, cx| {
           session.updated_thread(thread_id.clone(), cx);
@@ -95,11 +107,15 @@ pub(crate) struct Jobs {
   jobs: HashMap<i64, VecDeque<Job>>,
   /// The loop of each board set that has jobs.
   loops: HashMap<i64, BoardSetLoop>,
+  /// How many times in a row a thread was not found. Forgotten when the thread is updated, which
+  /// includes scheduling it again.
+  not_found: HashMap<ThreadId, u8>,
   _board_set_listener: Subscription,
   _board_listener: Subscription,
   _thread_listener: Subscription,
-  _jobs_listener: Subscription,
 }
+
+impl EventEmitter<JobsEvent> for Jobs {}
 
 impl Jobs {
   pub(crate) fn new(session: &Entity<Session>, cx: &mut App) -> Entity<Self> {
@@ -110,25 +126,15 @@ impl Jobs {
           BoardSetEvent::Updated(_) | BoardSetEvent::Deleted(_) => this.sync(cx),
         },
       );
-      let _board_listener =
-        cx.subscribe(
-          session,
-          |this: &mut Self, _, evt: &BoardEvent, cx| match evt {
-            BoardEvent::Updated(_) => this.sync(cx),
-            BoardEvent::Selected(_) | BoardEvent::Fetched(_) | BoardEvent::Starred(_) => {}
-          },
-        );
-      let _thread_listener = cx.subscribe(session, |this: &mut Self, _, evt: &ThreadEvent, cx| {
-        if let ThreadEvent::Updated(_) = evt {
-          this.sync(cx);
-        }
-      });
-      let _jobs_listener = cx.subscribe(
+      let _board_listener = cx
+        .subscribe(session, |this: &mut Self, _, BoardEvent::Updated(_), cx| {
+          this.sync(cx)
+        });
+      let _thread_listener = cx.subscribe(
         session,
-        |this: &mut Self, _, evt: &JobsEvent, cx| match evt {
-          JobsEvent::Pause => this.status = JobsStatus::Paused,
-          JobsEvent::Continue => this.resume(cx),
-          JobsEvent::Clear => this.clear(),
+        |this: &mut Self, _, ThreadEvent::Updated(thread_id), cx| {
+          this.not_found.remove(thread_id);
+          this.sync(cx);
         },
       );
       let mut this = Self {
@@ -137,10 +143,10 @@ impl Jobs {
         update_intervals: HashMap::new(),
         jobs: HashMap::new(),
         loops: HashMap::new(),
+        not_found: HashMap::new(),
         _board_set_listener,
         _board_listener,
         _thread_listener,
-        _jobs_listener,
       };
       this.sync(cx);
       // Otherwise every launch would start with the same boards. The loops have not run yet.
@@ -185,6 +191,37 @@ impl Jobs {
       .is_some_and(|jobs| jobs.contains(job))
   }
 
+  fn is_given_up(&self, job: &Job) -> bool {
+    match job {
+      Job::UpdateThreads(_) => false,
+      Job::UpdatePosts(thread_id) => self
+        .not_found
+        .get(thread_id)
+        .is_some_and(|count| *count >= MAX_NOT_FOUND),
+    }
+  }
+
+  /// Takes a thread that keeps being not found out of the queue.
+  fn finished(&mut self, job: &Job, res: &Result<(), Error>) {
+    let Job::UpdatePosts(thread_id) = job else {
+      return;
+    };
+    match res {
+      Ok(()) => {
+        self.not_found.remove(thread_id);
+      }
+      Err(Error::Board(kanichan::Error::ThreadNotFound)) => {
+        *self.not_found.entry(thread_id.clone()).or_default() += 1;
+        if self.is_given_up(job) {
+          eprintln!("Jobs: {job:?}: not found {MAX_NOT_FOUND} times, dropped");
+          self.remove(job);
+        }
+      }
+      // Says nothing about the thread, such as a failed connection.
+      Err(_) => {}
+    }
+  }
+
   /// Brings the intervals and the jobs in line with what is stored.
   fn sync(&mut self, cx: &mut Context<Self>) {
     let stored = self.session.read_with(cx, |session, app| {
@@ -212,7 +249,7 @@ impl Jobs {
       self.remove(job);
     }
     for job in scheduled {
-      if !self.is_scheduled(&job) {
+      if !self.is_scheduled(&job) && !self.is_given_up(&job) {
         self.add(job, cx);
       }
     }
@@ -221,9 +258,6 @@ impl Jobs {
   fn add(&mut self, job: Job, cx: &mut Context<Self>) {
     let board_set_id = job.board_set_id();
     self.jobs.entry(board_set_id).or_default().push_back(job);
-    if matches!(self.status, JobsStatus::Stopped) {
-      self.status = JobsStatus::Running;
-    }
     self.start_loop(board_set_id, cx);
   }
 
@@ -238,18 +272,15 @@ impl Jobs {
     }
   }
 
-  fn resume(&mut self, cx: &mut Context<Self>) {
-    self.status = JobsStatus::Running;
-    for board_set_id in self.jobs.keys().copied().collect::<Vec<_>>() {
-      self.start_loop(board_set_id, cx);
-    }
+  /// The loops keep waiting, but run no job until resumed.
+  pub(crate) fn pause(&mut self, cx: &mut Context<Self>) {
+    self.status = JobsStatus::Paused;
+    cx.emit(JobsEvent::StatusChanged);
   }
 
-  /// Drops every job and cancels every loop.
-  fn clear(&mut self) {
-    self.jobs.clear();
-    self.loops.clear();
-    self.status = JobsStatus::Stopped;
+  pub(crate) fn resume(&mut self, cx: &mut Context<Self>) {
+    self.status = JobsStatus::Running;
+    cx.emit(JobsEvent::StatusChanged);
   }
 
   fn start_loop(&mut self, board_set_id: i64, cx: &mut Context<Self>) {
@@ -293,15 +324,18 @@ impl Jobs {
       }) else {
         return;
       };
-      if matches!(status, JobsStatus::Stopped) || !has_jobs {
+      if !has_jobs {
         break;
       }
       // A paused queue keeps its order.
       if matches!(status, JobsStatus::Running)
         && let Ok(Some(job)) = this.update(cx, |jobs, _| jobs.next_job(board_set_id))
-        && let Err(err) = job.run(&session, cx).await
       {
-        eprintln!("Jobs: {job:?}: {err:#}");
+        let res = job.run(&session, cx).await;
+        if let Err(err) = &res {
+          eprintln!("Jobs: {job:?}: {err:#}");
+        }
+        let _ = this.update(cx, |jobs, _| jobs.finished(&job, &res));
       }
       let started = cx.background_executor().now();
       loop {
@@ -356,6 +390,9 @@ fn scheduled_jobs(bcx: &Boards) -> Result<BTreeSet<Job>, Error> {
 
 #[cfg(test)]
 mod tests {
+  use std::cell::RefCell;
+  use std::rc::Rc;
+
   use gpui_kit::TestAppContext;
 
   use super::*;
@@ -409,7 +446,7 @@ mod tests {
         app,
       );
       let jobs = Jobs::new(&session, app);
-      session.update(app, |session, cx| session.pause_jobs(cx));
+      jobs.update(app, |jobs, cx| jobs.pause(cx));
       (session, jobs)
     });
     (dir, session, jobs)
@@ -456,7 +493,7 @@ mod tests {
     // A new runtime starts from what is stored.
     let restarted = cx.update(|app| {
       let restarted = Jobs::new(&session, app);
-      session.update(app, |session, cx| session.pause_jobs(cx));
+      restarted.update(app, |jobs, cx| jobs.pause(cx));
       restarted
     });
     assert_eq!(queued(&restarted, &cx), [Job::UpdatePosts(THREAD.into())]);
@@ -512,9 +549,27 @@ mod tests {
   }
 
   #[test]
+  fn listeners_see_the_new_status() {
+    let mut cx = TestAppContext::single();
+    let (_dir, _session, jobs) = fixture(&mut cx);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|app| {
+      app.subscribe(&jobs, {
+        let seen = seen.clone();
+        move |jobs, JobsEvent::StatusChanged, app| {
+          seen.borrow_mut().push(jobs.read(app).is_paused());
+        }
+      })
+    });
+    cx.update(|app| jobs.update(app, |jobs, cx| jobs.resume(cx)));
+    cx.update(|app| jobs.update(app, |jobs, cx| jobs.pause(cx)));
+    assert_eq!(*seen.borrow(), [false, true]);
+  }
+
+  #[test]
   fn one_job_runs_per_interval() {
     let mut cx = TestAppContext::single();
-    let (_dir, session, jobs) = fixture(&mut cx);
+    let (_dir, _session, jobs) = fixture(&mut cx);
     // Neither board exists, so both jobs fail before they fetch anything.
     let (first, second) = (
       Job::UpdateThreads((1, 98).into()),
@@ -531,8 +586,8 @@ mod tests {
     };
     interval(&mut cx, 100);
     cx.update(|app| {
-      session.update(app, |session, cx| session.continue_jobs(cx));
       jobs.update(app, |jobs, cx| {
+        jobs.resume(cx);
         jobs.add(first.clone(), cx);
         jobs.add(second.clone(), cx);
       });
@@ -584,6 +639,45 @@ mod tests {
       });
     });
     assert!(queued(&jobs, &cx).is_empty());
+  }
+
+  #[test]
+  fn a_thread_that_stays_missing_leaves_the_queue() {
+    let mut cx = TestAppContext::single();
+    let (_dir, session, jobs) = fixture(&mut cx);
+    let job = Job::UpdatePosts(THREAD.into());
+    let schedule = |cx: &mut TestAppContext, scheduled: bool| {
+      cx.update(|app| {
+        session.update(app, |session, cx| {
+          session
+            .set_thread_scheduled(THREAD.into(), scheduled, cx)
+            .expect("thread");
+        });
+      });
+    };
+    let finish = |cx: &mut TestAppContext, res: Result<(), kanichan::Error>| {
+      let res = res.map_err(Error::Board);
+      cx.update(|app| jobs.update(app, |jobs, _| jobs.finished(&job, &res)));
+    };
+    let missing = || Err(kanichan::Error::ThreadNotFound);
+    schedule(&mut cx, true);
+
+    // A success starts the count again. Another error leaves it as it is.
+    for res in [missing(), missing(), Ok(()), missing(), missing()] {
+      finish(&mut cx, res);
+    }
+    finish(&mut cx, Err(kanichan::Error::Fetch("offline".to_string())));
+    assert_eq!(queued(&jobs, &cx), std::slice::from_ref(&job));
+    finish(&mut cx, missing());
+    assert!(queued(&jobs, &cx).is_empty());
+
+    // It is still stored as scheduled, but does not come back by itself.
+    cx.update(|app| session.update(app, |session, cx| session.updated_board(BOARD.into(), cx)));
+    assert!(queued(&jobs, &cx).is_empty());
+
+    schedule(&mut cx, false);
+    schedule(&mut cx, true);
+    assert_eq!(queued(&jobs, &cx), std::slice::from_ref(&job));
   }
 
   #[test]
