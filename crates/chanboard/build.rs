@@ -166,16 +166,11 @@ fn namespace() -> Result<String, Box<dyn Error>> {
     .package()
     .metadata
     .as_ref()
-    .map(Value::as_table)
-    .flatten()
-    .map(|t| t.get(env!("CARGO_PKG_NAME")))
-    .flatten()
-    .map(Value::as_table)
-    .flatten()
-    .map(|t| t.get("namespace"))
-    .flatten()
-    .map(Value::as_str)
-    .flatten()
+    .and_then(Value::as_table)
+    .and_then(|t| t.get(env!("CARGO_PKG_NAME")))
+    .and_then(Value::as_table)
+    .and_then(|t| t.get("namespace"))
+    .and_then(Value::as_str)
     .map(String::from)
     .ok_or_else(|| {
       println!("cargo::error=namespace entry not found");
@@ -186,9 +181,8 @@ fn namespace() -> Result<String, Box<dyn Error>> {
 fn bin_name() -> Result<String, Box<dyn Error>> {
   manifest()?
     .bin
-    .get(0)
-    .map(|bin| bin.name.clone())
-    .flatten()
+    .first()
+    .and_then(|bin| bin.name.clone())
     .ok_or_else(|| {
       println!("cargo::error=bin entry not found");
       exit(1);
@@ -343,10 +337,10 @@ fn generate_assets() -> Result<PathBuf, Box<dyn Error>> {
     }
     let rel = src.strip_prefix(&assets_src_dir)?;
     let dst = assets_dst_dir.join(rel);
-    if let Some(parent) = dst.parent() {
-      if !parent.is_dir() {
-        create_dir_all(parent)?;
-      }
+    if let Some(parent) = dst.parent()
+      && !parent.is_dir()
+    {
+      create_dir_all(parent)?;
     }
     if let Some(ext) = &src.extension()
       && ext.eq_ignore_ascii_case("svg")

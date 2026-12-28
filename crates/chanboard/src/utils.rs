@@ -1,4 +1,5 @@
 use std::fmt::{Debug, Formatter};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -83,6 +84,57 @@ impl Debug for ThrottledExecutor {
       .field("interval", &self.interval)
       .finish_non_exhaustive()
   }
+}
+
+pub(crate) fn move_dir_entries(src: &Path, dst: &Path) -> std::io::Result<()> {
+  std::fs::create_dir_all(dst)?;
+
+  for entry in std::fs::read_dir(src)? {
+    let entry = entry?;
+    let src_path = entry.path();
+    let dst_path = dst.join(entry.file_name());
+    let file_type = entry.file_type()?;
+
+    // NOTE: not handling symlinks
+    if file_type.is_dir() {
+      move_dir_entries(&src_path, &dst_path)?;
+      std::fs::remove_dir(&src_path)?;
+    } else if file_type.is_file() {
+      move_file(&src_path, &dst_path)?;
+    }
+  }
+
+  Ok(())
+}
+
+fn move_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+  match std::fs::rename(src, dst) {
+    Ok(()) => Ok(()),
+    Err(err) if is_cross_device(&err) => {
+      std::fs::copy(src, dst)?;
+      std::fs::remove_file(src)?;
+      Ok(())
+    }
+    Err(err) => Err(err),
+  }
+}
+
+#[cfg(unix)]
+fn is_cross_device(err: &std::io::Error) -> bool {
+  // libc::EXDEV == 18
+  // Linux/macOS without libc headers would not have this value
+  err.raw_os_error() == Some(18)
+}
+
+#[cfg(windows)]
+fn is_cross_device(err: &std::io::Error) -> bool {
+  // ERROR_NOT_SAME_DEVICE
+  err.raw_os_error() == Some(17)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn is_cross_device(_err: &std::io::Error) -> bool {
+  false
 }
 
 #[cfg(test)]

@@ -83,6 +83,7 @@ where
   T: AttrsExt,
 {
   board_set_id: i64,
+  board_type: BoardType,
   board_id: i64,
   id: i64,
   key: String,
@@ -103,6 +104,7 @@ where
 impl<T: AttrsExt> Thread<T> {
   pub(crate) fn new(
     board_set_id: i64,
+    board_type: BoardType,
     board_id: i64,
     id: i64,
     key: String,
@@ -119,6 +121,7 @@ impl<T: AttrsExt> Thread<T> {
   ) -> Self {
     Self {
       board_set_id,
+      board_type,
       board_id,
       id,
       key,
@@ -138,6 +141,11 @@ impl<T: AttrsExt> Thread<T> {
   /// Board set the row belongs to.
   pub fn board_set_id(&self) -> i64 {
     self.board_set_id
+  }
+
+  /// Board software family of the board set.
+  pub fn board_type(&self) -> BoardType {
+    self.board_type
   }
 
   /// Board the row belongs to.
@@ -285,8 +293,7 @@ impl<T: AttrsExt> Thread<T> {
     F: Fn(&BoardType) -> C,
     C: Fetcher,
   {
-    let board_type = crate::store::board_set::board_type(bcx.connection(), self.board_set_id())?
-      .ok_or(Error::BoardSetNotFound)?;
+    let board_type = self.board_type();
     let board =
       Board::<B>::get(bcx, self.board_set_id(), self.board_id())?.ok_or(Error::BoardNotFound)?;
     let fetcher = bcx.fetcher(&board_type);
@@ -323,7 +330,7 @@ impl<T: AttrsExt> Thread<T> {
             .eq(self.board_id())
             .and(QueryExpr::field(PostField::ThreadId).eq(self.id())),
         ),
-        Some(&[QueryOrder::asc(PostField::Position)]),
+        Some(&[QueryOrder::field(PostField::Position)]),
       )
       .map(Some);
     }
@@ -332,8 +339,7 @@ impl<T: AttrsExt> Thread<T> {
       .and_then(|stored| stored.fetched_post_count())
       .and_then(|_| bcx.dat_validators.borrow().get(&self.id()).cloned())
       .unwrap_or_default();
-    let board_type = crate::store::board_set::board_type(bcx.connection(), self.board_set_id())?
-      .ok_or(Error::BoardSetNotFound)?;
+    let board_type = self.board_type();
     let board =
       Board::<B>::get(bcx, self.board_set_id(), self.board_id())?.ok_or(Error::BoardNotFound)?;
     let fetcher = bcx.fetcher(&board_type);
@@ -362,7 +368,7 @@ impl<T: AttrsExt> Thread<T> {
 mod tests {
   use super::*;
   use crate::test_support::{FileServer, TestContext, context, ready};
-  use crate::{AttrsExpr, AttrsPath, QueryField, SortDirection};
+  use crate::{AttrsExpr, AttrsPath, QueryField};
 
   const SEED: &str = r#"
     INSERT INTO board_sets (id, position, board_type, title) VALUES
@@ -463,14 +469,14 @@ mod tests {
       (ThreadField::IsDeleted, [1, 2, 3], [3, 1, 2]),
       (ThreadField::IsArchived, [1, 3, 2], [2, 1, 3]),
     ] {
-      let by_id = QueryOrder::asc(ThreadField::Id);
+      let by_id = QueryOrder::field(ThreadField::Id);
       assert_eq!(
-        ids(&bcx, None, &[QueryOrder::asc(field), by_id.clone()]),
+        ids(&bcx, None, &[QueryOrder::field(field), by_id.clone()]),
         asc,
         "{field:?} ascending"
       );
       assert_eq!(
-        ids(&bcx, None, &[QueryOrder::desc(field), by_id]),
+        ids(&bcx, None, &[QueryOrder::field(field).desc(), by_id]),
         desc,
         "{field:?} descending"
       );
@@ -503,7 +509,7 @@ mod tests {
       (field(ThreadField::IsArchived).eq(false), vec![1, 3]),
     ] {
       assert_eq!(
-        ids(&bcx, Some(&expr), &[QueryOrder::asc(ThreadField::Id)]),
+        ids(&bcx, Some(&expr), &[QueryOrder::field(ThreadField::Id)]),
         expected,
         "{expr:?}"
       );
@@ -514,7 +520,7 @@ mod tests {
   fn query_returns_the_computed_values() {
     let bcx = context(SEED);
     let threads =
-      Thread::<Empty>::query(&bcx, None, Some(&[QueryOrder::asc(ThreadField::Id)])).unwrap();
+      Thread::<Empty>::query(&bcx, None, Some(&[QueryOrder::field(ThreadField::Id)])).unwrap();
     assert_eq!(
       threads
         .iter()
@@ -540,8 +546,8 @@ mod tests {
       .and(field(ThreadField::Velocity).gt(10.0))
       .and(QueryExpr::attrs(attr("is_scheduled").eq(true)))
       .and(field(ThreadField::FetchedPostCount).ge(2));
-    let velocity = || QueryOrder::desc(ThreadField::Velocity);
-    let starred = QueryOrder::attrs(attr("is_starred"), SortDirection::Desc);
+    let velocity = || QueryOrder::field(ThreadField::Velocity).desc();
+    let starred = QueryOrder::attrs(attr("is_starred")).desc();
     assert_eq!(ids(&bcx, Some(&expr), &[velocity()]), [1, 2]);
     assert_eq!(ids(&bcx, Some(&expr), &[starred, velocity()]), [2, 1]);
     assert_eq!(
@@ -559,5 +565,103 @@ mod tests {
     let bcx = context(SEED);
     assert_eq!(Thread::<Empty>::query(&bcx, None, None).unwrap().len(), 3);
     assert_eq!(ids(&bcx, None, &[]).len(), 3);
+  }
+
+  #[test]
+  fn query_filters_and_orders_by_nested_attrs() {
+    let bcx = context(
+      r#"
+      INSERT INTO board_sets (id, position, board_type, title) VALUES (1, 0, 'giko', 'set');
+      INSERT INTO boards (board_set_id, id, key, title) VALUES (1, 1, 'a', 'A');
+      INSERT INTO threads (board_id, id, key, title, created_at, fetched_at, attrs) VALUES
+        (1, 1, '100', 'one', 1, 1, CAST('{"meta":{"score":2},"tags":["x"]}' AS BLOB)),
+        (1, 2, '200', 'two', 1, 1, CAST('{"meta":{"score":8},"tags":["y","z"]}' AS BLOB)),
+        (1, 3, '300', 'three', 1, 1, NULL);
+      "#,
+    );
+    let score = AttrsExpr::key("meta").unwrap().key("score").unwrap();
+    assert_eq!(
+      ids(
+        &bcx,
+        Some(&QueryExpr::attrs(score.clone().gt(2))),
+        &[QueryOrder::field(ThreadField::Id)]
+      ),
+      [2]
+    );
+    assert_eq!(
+      ids(
+        &bcx,
+        Some(&QueryExpr::attrs(
+          AttrsExpr::key("tags").unwrap().index(-1).eq("z")
+        )),
+        &[]
+      ),
+      [2]
+    );
+    assert_eq!(
+      ids(&bcx, None, &[QueryOrder::attrs(score.clone())]),
+      [3, 1, 2]
+    );
+    assert_eq!(
+      ids(&bcx, None, &[QueryOrder::attrs(score).desc()]),
+      [2, 1, 3]
+    );
+  }
+
+  #[test]
+  fn thread_can_be_created_read_updated_and_deleted() {
+    let bcx = context(
+      "INSERT INTO board_sets (id, position, board_type, title) VALUES (1, 0, 'giko', 'set');
+       INSERT INTO boards (board_set_id, id, key, title) VALUES (1, 1, 'a', 'A');",
+    );
+    let created = Thread::<crate::Blob>::create(
+      &bcx,
+      &Thread::new(
+        1,
+        BoardType::Giko,
+        1,
+        -1,
+        "100".into(),
+        Some("title".into()),
+        1_500,
+        9,
+        Some(3),
+        None,
+        None,
+        0.0,
+        false,
+        false,
+        None,
+      ),
+    )
+    .unwrap();
+    assert!(created.id() > 0);
+    assert_eq!(created.key(), "100");
+    assert_eq!(
+      Thread::<crate::Blob>::get(&bcx, 1, 1, created.id())
+        .unwrap()
+        .unwrap()
+        .title(),
+      Some("title")
+    );
+
+    let blob = crate::Blob::new(br#"{"is_starred":true}"#.to_vec());
+    let updated = Thread::set_attrs(&bcx, 1, 1, created.id(), Some(blob.clone()))
+      .unwrap()
+      .unwrap();
+    assert_eq!(updated.attrs(), Some(&blob));
+    assert!(
+      Thread::<crate::Blob>::set_attrs(&bcx, 1, 1, 99, None)
+        .unwrap()
+        .is_none()
+    );
+
+    let deleted = created.delete(&bcx).unwrap();
+    assert_eq!(deleted.id(), created.id());
+    assert!(
+      Thread::<crate::Blob>::get(&bcx, 1, 1, created.id())
+        .unwrap()
+        .is_none()
+    );
   }
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{
-  AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, SharedString, WeakEntity,
+  AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, SharedString, Task, WeakEntity,
 };
 use kanichan::{BoardContext, BoardId, BoardType, Fetcher, SortDirection, ThreadId};
 
@@ -18,7 +18,7 @@ use crate::http::BoardFetcher;
 use crate::jobs::Jobs;
 use crate::labels::{DateTimeFormat, LabelId, Labels};
 use crate::state::State;
-use crate::types::{Board, BoardSet, Thread};
+use crate::types::{Board, BoardAttrs, BoardSet, PostAttrs, Thread, ThreadAttrs};
 use crate::ui::threads::ThreadsColumns;
 use crate::utils::ThrottledExecutor;
 
@@ -222,10 +222,74 @@ impl Session {
 
   pub(crate) fn fetcher(&self, board: &Board, cx: &App) -> Result<impl Fetcher, Error> {
     self.boards.read_with(cx, |bcx, _| {
-      let board_set = BoardSet::get(bcx, board.board_set_id())?
-        .ok_or(Error::Board(kanichan::Error::BoardSetNotFound))?;
-      let board_type = board_set.board_type();
+      let board_type = board.board_type();
       Ok(bcx.fetcher(&board_type))
+    })
+  }
+
+  #[inline(always)]
+  pub(crate) fn get_board_set(
+    &self,
+    id: &i64,
+    cx: &impl AppContext,
+  ) -> Result<Option<BoardSet>, Error> {
+    self.boards.read_with(cx, |bcx, _| {
+      kanichan::BoardSet::get(bcx, *id).map_err(Error::from)
+    })
+  }
+
+  #[inline(always)]
+  pub(crate) fn get_board(
+    &self,
+    id: &BoardId,
+    cx: &impl AppContext,
+  ) -> Result<Option<Board>, Error> {
+    self.boards.read_with(cx, |bcx, _| {
+      kanichan::Board::get(bcx, id.board_set_id(), id.id()).map_err(Error::from)
+    })
+  }
+
+  #[inline(always)]
+  pub(crate) fn get_thread(
+    &self,
+    id: &ThreadId,
+    cx: &impl AppContext,
+  ) -> Result<Option<Thread>, Error> {
+    self.boards.read_with(cx, |bcx, _| {
+      kanichan::Thread::get(bcx, id.board_set_id(), id.board_id(), id.id()).map_err(Error::from)
+    })
+  }
+
+  pub(crate) fn update_posts(&self, id: &ThreadId, cx: &Context<Self>) -> Task<()> {
+    cx.spawn({
+      let thread_id = id.clone();
+      async move |this, cx| {
+        let Ok(bcx) = this.read_with(cx, |this, cx| {
+          this.boards.read_with(cx, |bcx, _| bcx.clone())
+        }) else {
+          return;
+        };
+        let Ok(Some(thread)) = kanichan::Thread::<ThreadAttrs>::get(
+          &bcx,
+          thread_id.board_set_id(),
+          thread_id.board_id(),
+          thread_id.id(),
+        ) else {
+          return;
+        };
+        let Ok(Some(_)) = thread
+          .update_posts::<BoardAttrs, PostAttrs, _, _>(&bcx)
+          .await
+        else {
+          return;
+        };
+        let Ok(()) = this.update(cx, |this, cx| {
+          this.updated_thread(thread_id.clone(), cx);
+          this.updated_posts(thread_id.clone(), cx);
+        }) else {
+          return;
+        };
+      }
     })
   }
 
@@ -429,15 +493,6 @@ pub(crate) trait HasWeakSession {
   }
 
   #[inline(always)]
-  fn read_board_context<R>(
-    &self,
-    cx: &impl AppContext,
-    read: impl FnOnce(&Boards, &App) -> R,
-  ) -> R {
-    self.read_session(cx, |session, cx| session.boards.read_with(cx, read))
-  }
-
-  #[inline(always)]
   fn read_config<R>(&self, cx: &impl AppContext, read: impl FnOnce(&Config, &App) -> R) -> R {
     self.read_session(cx, |session, cx| read(&session.config, cx))
   }
@@ -461,6 +516,36 @@ pub(crate) trait HasWeakSession {
       .session()
       .update(cx, |session, cx| session.update_state(cx, update))
       .expect("failed updating session")
+  }
+
+  // kanichan
+
+  #[inline(always)]
+  fn read_board_context<R>(
+    &self,
+    cx: &impl AppContext,
+    read: impl FnOnce(&Boards, &App) -> R,
+  ) -> R {
+    self.read_session(cx, |session, cx| session.boards.read_with(cx, read))
+  }
+
+  #[inline(always)]
+  fn get_board_set(&self, id: &i64, cx: &impl AppContext) -> Result<Option<BoardSet>, Error> {
+    self.read_session(cx, |session, cx| session.get_board_set(id, cx))
+  }
+
+  #[inline(always)]
+  fn get_board(&self, id: &BoardId, cx: &impl AppContext) -> Result<Option<Board>, Error> {
+    self.read_session(cx, |session, cx| session.get_board(id, cx))
+  }
+
+  #[inline(always)]
+  fn get_thread(&self, id: &ThreadId, cx: &impl AppContext) -> Result<Option<Thread>, Error> {
+    self.read_session(cx, |session, cx| session.get_thread(id, cx))
+  }
+
+  fn update_posts(&mut self, id: &ThreadId, cx: &mut impl AppContext) -> Task<()> {
+    self.update_session(cx, |session, cx| session.update_posts(id, cx))
   }
 
   // utils

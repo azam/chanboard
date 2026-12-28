@@ -4,19 +4,19 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::form::{field, h_form};
 use gpui_kit::component::input::{Input, InputState, NumberInput};
-use gpui_kit::component::select::{Select, SelectState};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::select::{SearchableVec, Select, SelectState};
 use gpui_kit::component::{Icon, IndexPath, Sizable, TitleBar, h_flex, v_flex};
 use gpui_kit::{
   AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
   ParentElement, Render, SharedString, Styled, Task, WeakEntity, Window, WindowBounds,
-  WindowDecorations, WindowKind, px, size,
+  WindowDecorations, WindowKind, div, px, size,
 };
 use icu::locale::Locale;
 use unic_langid::LanguageIdentifier;
 
 use crate::actions;
-use crate::config::{Config, ThumbnailSize};
-use crate::html::LinkDetection;
+use crate::config::{Config, LinkDetection, ThumbnailSize};
 use crate::http::USER_AGENT_DEFAULT;
 use crate::labels::{AVAILABLE_LANGS, AVAILABLE_LOCALES, lang_local_name, locale_local_name};
 use crate::session::{HasWeakSession, Session};
@@ -29,7 +29,7 @@ pub(crate) struct Settings {
   lang_state: Entity<SelectState<Vec<SharedString>>>,
   locales: Vec<(Locale, SharedString)>,
   locale_state: Entity<SelectState<Vec<SharedString>>>,
-  post_font_state: Entity<SelectState<Vec<SharedString>>>,
+  post_font_state: Entity<SelectState<SearchableVec<SharedString>>>,
   color_schemes: Vec<(ColorScheme, SharedString)>,
   color_scheme_state: Entity<SelectState<Vec<SharedString>>>,
   link_detections: Vec<(LinkDetection, SharedString)>,
@@ -42,8 +42,14 @@ pub(crate) struct Settings {
 
 impl Settings {
   const ID: &'static str = "settings";
+  const FORM_FIELDS_ID: &'static str = "settings-form_fields";
+  const FOOTER_ID: &'static str = "settings-footer";
   const SAVE_ID: &'static str = "settings-save";
   const CANCEL_ID: &'static str = "settings-cancel";
+  const FIELD_LABEL_WIDTH: f32 = 200.;
+  const PARENT_RATIO: f32 = 0.75;
+  const MIN_WIDTH: f32 = 360.;
+  const MIN_HEIGHT: f32 = 640.;
 
   pub(crate) fn new(
     session: WeakEntity<Session>,
@@ -115,8 +121,9 @@ impl Settings {
           .map(IndexPath::new)
       })
       .expect("failed reading session");
-    let post_font_state =
-      cx.new(|cx| SelectState::new(fonts, post_font_idx, window, cx).searchable(true));
+    let post_font_state = cx.new(|cx| {
+      SelectState::new(SearchableVec::new(fonts), post_font_idx, window, cx).searchable(true)
+    });
     let color_schemes = Self::enumerate_color_schemes(&session, cx);
     let color_scheme_idx = session
       .read_with(cx, |session, _| {
@@ -328,14 +335,23 @@ impl Settings {
 
   pub(crate) fn open(
     session: &Entity<Session>,
-    _window: &mut Window,
+    window: &mut Window,
     app: &mut App,
   ) -> Task<Result<(AnyWindowHandle, Entity<Settings>), anyhow::Error>> {
+    let parent_bounds = window.bounds();
+    println!("parent size: {}", parent_bounds.size);
     let mut opts = TitleBar::window_options();
     opts.window_decorations = Some(WindowDecorations::Client);
     opts.app_id = Some(Self::ID.to_string());
-    opts.window_min_size = Some(size(px(320.), px(600.)));
-    opts.window_bounds = Some(WindowBounds::centered(None, size(px(320.), px(600.)), app));
+    opts.window_min_size = Some(size(px(Self::MIN_WIDTH), px(Self::MIN_HEIGHT)));
+    opts.window_bounds = Some(WindowBounds::centered(
+      window.display(app).map(|d| d.id()),
+      size(
+        (parent_bounds.size.width * Self::PARENT_RATIO).max(px(Self::MIN_WIDTH)),
+        (parent_bounds.size.height * Self::PARENT_RATIO).max(px(Self::MIN_HEIGHT)),
+      ),
+      app,
+    ));
     opts.kind = WindowKind::Dialog;
     gpui_kit::open_window(opts, app, {
       let session = session.downgrade();
@@ -343,7 +359,11 @@ impl Settings {
     })
   }
 
-  fn render_sections(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+  fn render_form_fields(
+    &mut self,
+    _window: &mut Window,
+    cx: &mut Context<Self>,
+  ) -> impl IntoElement {
     let threads_reload_interval_secs =
       parse_interval_secs(&self.threads_reload_interval_state.read(cx).value());
     let threads_reload_interval_label = if threads_reload_interval_secs == Some(0) {
@@ -352,8 +372,6 @@ impl Settings {
       "threads_reload_interval"
     };
     let (
-      save_label,
-      cancel_label,
       default_label,
       _select_label,
       display_label,
@@ -368,8 +386,6 @@ impl Settings {
     ) = label!(
       self.session,
       cx,
-      "save",
-      "cancel",
       "default",
       "placeholder-select",
       "settings-display-title",
@@ -384,9 +400,9 @@ impl Settings {
     )
     .expect("failed getting labels");
     h_form()
-      // .size_full()
       .p_2()
       .columns(1)
+      .label_width(px(Self::FIELD_LABEL_WIDTH))
       .child(field().label(display_label))
       .child(
         field().label(color_scheme_label).child(
@@ -410,11 +426,9 @@ impl Settings {
         ),
       )
       .child(
-        field().label(image_user_agent_label).child(
-          Input::new(&self.image_user_agent_state)
-            .xsmall()
-            .cleanable(true),
-        ),
+        field()
+          .label(image_user_agent_label)
+          .child(Input::new(&self.image_user_agent_state).cleanable(true)),
       )
       .child(
         field().label(threads_reload_interval_label.clone()).child(
@@ -462,79 +476,81 @@ impl Settings {
             .highlight_matches(true),
         ),
       )
-      .footer(
-        field().label_indent(false).child(
-          h_flex()
-            .gap_2()
-            .child(
-              Button::new(Self::SAVE_ID)
-                .flex_1()
-                .primary()
-                .child(save_label)
-                .on_click(cx.listener(|this, _, window, cx| {
-                  let lang = this
-                    .lang_state
-                    .read(cx)
-                    .selected_index(cx)
-                    .and_then(|idx| this.langs.get(idx.row))
-                    .map(|(id, _)| id.to_string());
-                  let locale = this
-                    .locale_state
-                    .read(cx)
-                    .selected_index(cx)
-                    .and_then(|idx| this.locales.get(idx.row))
-                    .map(|(id, _)| id.to_string());
-                  let post_font = this
-                    .post_font_state
-                    .read(cx)
-                    .selected_value()
-                    .map(SharedString::to_string);
-                  let color_scheme = this
-                    .color_scheme_state
-                    .read(cx)
-                    .selected_index(cx)
-                    .and_then(|idx| this.color_schemes.get(idx.row))
-                    .map(|(id, _)| id.clone());
-                  let link_detection = this
-                    .link_detection_state
-                    .read(cx)
-                    .selected_index(cx)
-                    .and_then(|idx| this.link_detections.get(idx.row))
-                    .map(|(id, _)| *id);
-                  let thumbnail_size = this
-                    .thumbnail_size_state
-                    .read(cx)
-                    .selected_index(cx)
-                    .and_then(|idx| this.thumbnail_sizes.get(idx.row))
-                    .map(|(id, _)| *id);
-                  let image_user_agent = this.image_user_agent_state.read(cx).value();
-                  let image_user_agent =
-                    Some(image_user_agent.trim().to_string()).filter(|value| !value.is_empty());
-                  let threads_reload_interval_secs =
-                    parse_interval_secs(&this.threads_reload_interval_state.read(cx).value());
-                  this.update_config(cx, |config| {
-                    config.lang = lang;
-                    config.locale = locale;
-                    config.post_font = post_font;
-                    config.color_scheme = color_scheme;
-                    config.link_detection = link_detection;
-                    config.thumbnail_size = thumbnail_size;
-                    config.image_user_agent = image_user_agent;
-                    config.threads_reload_interval_secs = threads_reload_interval_secs;
-                  });
-                  window.remove_window();
-                })),
-            )
-            .child(
-              Button::new(Self::CANCEL_ID)
-                .flex_1()
-                .ghost()
-                .child(cancel_label)
-                .on_click(cx.listener(|_, _, window, _| {
-                  window.remove_window();
-                })),
-            ),
-        ),
+  }
+
+  fn render_footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    let (save_label, cancel_label) =
+      label!(self.session, cx, "save", "cancel").expect("failed getting labels");
+    h_flex()
+      .p_2()
+      .gap_2()
+      .child(
+        Button::new(Self::SAVE_ID)
+          .flex_1()
+          .primary()
+          .child(save_label)
+          .on_click(cx.listener(|this, _, window, cx| {
+            let lang = this
+              .lang_state
+              .read(cx)
+              .selected_index(cx)
+              .and_then(|idx| this.langs.get(idx.row))
+              .map(|(id, _)| id.to_string());
+            let locale = this
+              .locale_state
+              .read(cx)
+              .selected_index(cx)
+              .and_then(|idx| this.locales.get(idx.row))
+              .map(|(id, _)| id.to_string());
+            let post_font = this
+              .post_font_state
+              .read(cx)
+              .selected_value()
+              .map(SharedString::to_string);
+            let color_scheme = this
+              .color_scheme_state
+              .read(cx)
+              .selected_index(cx)
+              .and_then(|idx| this.color_schemes.get(idx.row))
+              .map(|(id, _)| id.clone());
+            let link_detection = this
+              .link_detection_state
+              .read(cx)
+              .selected_index(cx)
+              .and_then(|idx| this.link_detections.get(idx.row))
+              .map(|(id, _)| *id);
+            let thumbnail_size = this
+              .thumbnail_size_state
+              .read(cx)
+              .selected_index(cx)
+              .and_then(|idx| this.thumbnail_sizes.get(idx.row))
+              .map(|(id, _)| *id);
+            let image_user_agent = this.image_user_agent_state.read(cx).value();
+            let image_user_agent =
+              Some(image_user_agent.trim().to_string()).filter(|value| !value.is_empty());
+            let threads_reload_interval_secs =
+              parse_interval_secs(&this.threads_reload_interval_state.read(cx).value());
+            this.update_config(cx, |config| {
+              config.lang = lang;
+              config.locale = locale;
+              config.post_font = post_font;
+              config.color_scheme = color_scheme;
+              config.link_detection = link_detection;
+              config.thumbnail_size = thumbnail_size;
+              config.image_user_agent = image_user_agent;
+              config.threads_reload_interval_secs = threads_reload_interval_secs;
+            });
+            window.remove_window();
+          })),
+      )
+      .child(
+        Button::new(Self::CANCEL_ID)
+          .flex_1()
+          .ghost()
+          .child(cancel_label)
+          .on_click(cx.listener(|_, _, window, _| {
+            window.remove_window();
+          })),
       )
   }
 }
@@ -555,7 +571,20 @@ impl Render for Settings {
       .key_context(Self::ID)
       .size_full()
       .child(TitleBar::new().child(title))
-      .child(self.render_sections(window, cx))
+      .child(
+        v_flex()
+          .flex_1()
+          .min_h_0()
+          .child(
+            div()
+              .id(Self::FORM_FIELDS_ID)
+              .flex_1()
+              .min_h_0()
+              .overflow_y_scrollbar()
+              .child(self.render_form_fields(window, cx)),
+          )
+          .child(self.render_footer(window, cx)),
+      )
       .on_action(cx.listener(|_, _: &actions::Close, window, _| window.remove_window()))
   }
 }

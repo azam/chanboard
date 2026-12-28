@@ -61,6 +61,7 @@ pub(crate) fn apply<T: AttrsExt>(
         conn,
         &Board::new(
           board_set_id,
+          board_set.board_type(),
           UNSET_ID,
           board.key().to_string(),
           board.title().to_string(),
@@ -133,6 +134,7 @@ pub(crate) fn apply<T: AttrsExt>(
         conn,
         &Category::<T>::new(
           board_set_id,
+          board_set.board_type(),
           UNSET_ID,
           category.position(),
           category.title().map(str::to_string),
@@ -188,6 +190,7 @@ pub(crate) fn apply<T: AttrsExt>(
           conn,
           &CategoryBoard::<T>::new(
             board_set_id,
+            board_set.board_type(),
             category_id,
             board_id,
             UNSET_ID,
@@ -402,12 +405,14 @@ fn assemble<T: AttrsExt>(
   menu_boards: Vec<MenuBoard>,
 ) -> BoardsForImport<T> {
   let board_set_id = board_set.id();
+  let board_type = board_set.board_type();
   let boards = menu_boards
     .into_iter()
     .enumerate()
     .map(|(index, board)| {
       Board::new(
         board_set_id,
+        board_type,
         placeholder_id(index),
         board.key,
         board.title,
@@ -424,6 +429,7 @@ fn assemble<T: AttrsExt>(
     .map(|(index, category)| {
       Category::new(
         board_set_id,
+        board_type,
         placeholder_id(index),
         u64::try_from(index).unwrap_or(u64::MAX),
         Some(category.title.clone()),
@@ -443,6 +449,7 @@ fn assemble<T: AttrsExt>(
       };
       board_categories.push(CategoryBoard::new(
         board_set_id,
+        board_type,
         placeholder_id(category_index),
         board_id,
         placeholder_id(board_categories.len()),

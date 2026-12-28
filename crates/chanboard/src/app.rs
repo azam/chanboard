@@ -61,6 +61,16 @@ pub(crate) fn clean(config_dir: &Path, data_dir: &Path) -> Result<(), Error> {
 pub(crate) fn run(config_dir: &Path, data_dir: &Path) -> Result<(), Error> {
   let config_dir = config_dir.to_path_buf();
   let data_dir = data_dir.to_path_buf();
+
+  // TODO: Remove this on v0.1.0
+  let prev_image_cache_dir = data_dir.join("pictures");
+  let curr_image_cache_dir = crate::images::image_cache_dir(&data_dir);
+  if prev_image_cache_dir.is_dir()
+    && crate::utils::move_dir_entries(&prev_image_cache_dir, &curr_image_cache_dir).is_ok()
+  {
+    std::fs::remove_dir_all(prev_image_cache_dir)?;
+  }
+
   application().with_assets(AppAssets).run(move |app| {
     run_inner(&config_dir, &data_dir, app);
   });

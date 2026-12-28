@@ -13,44 +13,47 @@ use html5ever::tokenizer::{
   BufferQueue, EndTag, StartTag, Tag, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
 use kanichan::BoardType;
-use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 use url::Url;
 
-use crate::images::is_picture_url;
+use crate::config::LinkDetection;
+use crate::images::is_image_url;
 
 pub(crate) fn render_html_text(text: &str) -> String {
   if !text.contains(['<', '&']) {
     return text.to_string();
   }
-  feed(text, TextSink::default()).out.into_inner()
-}
-
-/// Which plain text in a post body becomes a web link.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum LinkDetection {
-  /// `http://` and `https://` only.
-  Strict,
-  /// Also a scheme missing its leading letters, such as `ttp://` or `tps://`.
-  #[default]
-  Lenient,
-  /// Also domain-like text without a scheme, such as `example.com/xyz`.
-  Loose,
-  /// No links in plain text.
-  None,
+  tokenize(text, TextSink::default()).out.into_inner()
 }
 
 /// How post bodies present their links.
 pub(crate) struct PostBodyLinks {
   /// Relative hrefs resolve against it.
   pub(crate) base_url: Option<Url>,
-  pub(crate) detection: LinkDetection,
-  pub(crate) style: HighlightStyle,
+  pub(crate) link_detection: LinkDetection,
+  pub(crate) highlight_style: HighlightStyle,
   /// Label of the context menu item that opens a link in the browser.
   pub(crate) open_label: SharedString,
   /// Label of the context menu item that copies a link.
   pub(crate) copy_label: SharedString,
+}
+
+impl PostBodyLinks {
+  pub(crate) fn new(
+    base_url: Option<Url>,
+    link_detection: LinkDetection,
+    highlight_style: HighlightStyle,
+    open_label: SharedString,
+    copy_label: SharedString,
+  ) -> Self {
+    Self {
+      base_url,
+      link_detection,
+      highlight_style,
+      open_label,
+      copy_label,
+    }
+  }
 }
 
 /// Renders a stored post body, kept exactly as fetched, for display. A left click on a post
@@ -64,12 +67,15 @@ pub(crate) fn render_post_body(
   on_anchor: impl Fn(u64, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
   let body = match board_type {
-    BoardType::Giko => giko_body(raw, links.base_url.as_ref(), links.detection),
+    BoardType::Giko => parse_giko_post_body(raw, links.base_url.as_ref(), links.link_detection),
   };
   let ranges: SmallVec<[Range<usize>; 4]> =
     body.links.iter().map(|link| link.range.clone()).collect();
-  let styled = StyledText::new(body.text)
-    .with_highlights(ranges.iter().map(|range| (range.clone(), links.style)));
+  let styled = StyledText::new(body.text).with_highlights(
+    ranges
+      .iter()
+      .map(|range| (range.clone(), links.highlight_style)),
+  );
   let layout = styled.layout().clone();
   let body_links = Rc::new(body.links);
   let open_label = links.open_label.clone();
@@ -122,7 +128,7 @@ pub(crate) fn post_link_urls(
   url_filter: impl Fn(&str) -> bool,
 ) -> Option<impl Iterator<Item = String>> {
   let body = match board_type {
-    BoardType::Giko => giko_body(raw, links.base_url.as_ref(), links.detection),
+    BoardType::Giko => parse_giko_post_body(raw, links.base_url.as_ref(), links.link_detection),
   };
   if body.links.is_empty() {
     return None;
@@ -148,17 +154,37 @@ fn link_at<'a>(
   links.iter().find(|link| link.range.contains(&ix))
 }
 
-struct PostBody {
+pub(crate) struct PostBody {
   text: String,
   links: SmallVec<[PostLink; 4]>,
 }
 
-struct PostLink {
+impl PostBody {
+  pub(crate) fn text(&self) -> &str {
+    &self.text
+  }
+
+  pub(crate) fn links(&self) -> &SmallVec<[PostLink; 4]> {
+    &self.links
+  }
+}
+
+pub(crate) struct PostLink {
   range: Range<usize>,
   target: LinkTarget,
 }
 
-enum LinkTarget {
+impl PostLink {
+  pub(crate) fn range(&self) -> &Range<usize> {
+    &self.range
+  }
+
+  pub(crate) fn target(&self) -> &LinkTarget {
+    &self.target
+  }
+}
+
+pub(crate) enum LinkTarget {
   /// A `>>N`, with the absolute `http` or `https` URL of the `<a>` around it.
   Post { position: u64, href: Option<String> },
   /// An absolute `http` or `https` URL found in the text.
@@ -177,9 +203,13 @@ impl PostLink {
 /// A dat body as text: `<br>` is a newline, character references are decoded, other tags are
 /// dropped, an anchor keeps its href unless it is a post anchor, and the one-space line pad is
 /// stripped.
-fn giko_body(raw: &str, base_url: Option<&Url>, detection: LinkDetection) -> PostBody {
+pub(crate) fn parse_giko_post_body(
+  raw: &str,
+  base_url: Option<&Url>,
+  detection: LinkDetection,
+) -> PostBody {
   let (text, hrefs) = if raw.contains(['<', '&']) {
-    let sink = feed(raw, BodySink::default());
+    let sink = tokenize(raw, BodySink::default());
     (sink.out.into_inner(), sink.links.into_inner())
   } else {
     (raw.to_string(), SmallVec::new())
@@ -202,7 +232,7 @@ fn giko_body(raw: &str, base_url: Option<&Url>, detection: LinkDetection) -> Pos
       }
     })
     .collect();
-  let web_links: SmallVec<[PostLink; 4]> = web_links(&text, detection)
+  let web_links: SmallVec<[PostLink; 4]> = mark_web_links(&text, detection)
     .filter(|(range, _)| {
       !links
         .iter()
@@ -218,7 +248,7 @@ fn giko_body(raw: &str, base_url: Option<&Url>, detection: LinkDetection) -> Pos
   PostBody { text, links }
 }
 
-fn absolute_url(href: &str, base_url: Option<&Url>) -> Option<String> {
+pub(crate) fn absolute_url(href: &str, base_url: Option<&Url>) -> Option<String> {
   let url = match Url::parse(href) {
     Ok(url) => url,
     Err(_) => base_url?.join(href).ok()?,
@@ -226,13 +256,13 @@ fn absolute_url(href: &str, base_url: Option<&Url>) -> Option<String> {
   web_url(url)
 }
 
-fn web_url(url: Url) -> Option<String> {
+pub(crate) fn web_url(url: Url) -> Option<String> {
   (matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(|host| !host.is_empty()))
     .then(|| url.into())
 }
 
 /// Byte ranges of web links in `text`, with the absolute URL each one opens.
-fn web_links(
+pub(crate) fn mark_web_links(
   text: &str,
   detection: LinkDetection,
 ) -> impl Iterator<Item = (Range<usize>, String)> + '_ {
@@ -248,10 +278,10 @@ fn web_links(
     LinkDetection::Strict | LinkDetection::Lenient => {
       let taken: SmallVec<[Range<usize>; 4]> =
         links.iter().map(|(range, _)| range.clone()).collect();
-      links.extend(protocol_relative_links(text, &taken).filter(|(_, url)| is_picture_url(url)));
+      links.extend(protocol_relative_links(text, &taken).filter(|(_, url)| is_image_url(url)));
       let taken: SmallVec<[Range<usize>; 4]> =
         links.iter().map(|(range, _)| range.clone()).collect();
-      links.extend(domain_links(text, &taken).filter(|(_, url)| is_picture_url(url)));
+      links.extend(domain_links(text, &taken).filter(|(_, url)| is_image_url(url)));
       links.sort_by_key(|(range, _)| range.start);
     }
     LinkDetection::Loose => {
@@ -269,7 +299,10 @@ fn web_links(
 
 /// Links written with a scheme. `lenient` also takes a scheme missing its leading letters, as in
 /// `ttp://` or `tps://`.
-fn scheme_links(text: &str, lenient: bool) -> impl Iterator<Item = (Range<usize>, String)> + '_ {
+pub(crate) fn scheme_links(
+  text: &str,
+  lenient: bool,
+) -> impl Iterator<Item = (Range<usize>, String)> + '_ {
   let mut from = 0;
   std::iter::from_fn(move || {
     while let Some(found) = text[from..].find("://") {
@@ -483,7 +516,7 @@ fn unpad_dat_lines(text: &str) -> (String, SmallVec<[usize; 16]>) {
   (out, removed)
 }
 
-fn feed<S: TokenSink>(text: &str, sink: S) -> S {
+pub(crate) fn tokenize<S: TokenSink>(text: &str, sink: S) -> S {
   let input = BufferQueue::default();
   input.push_back(StrTendril::from(text));
   let tokenizer = Tokenizer::new(sink, TokenizerOpts::default());
@@ -493,7 +526,7 @@ fn feed<S: TokenSink>(text: &str, sink: S) -> S {
 }
 
 #[derive(Default)]
-struct TextSink {
+pub(crate) struct TextSink {
   out: RefCell<String>,
 }
 
@@ -513,16 +546,31 @@ impl TokenSink for TextSink {
 }
 
 /// Hrefs of post anchors, with the byte range of their text in the rendered body.
-type AnchorHrefs = SmallVec<[(Range<usize>, String); 2]>;
+pub(crate) type AnchorHrefs = SmallVec<[(Range<usize>, String); 2]>;
 
 #[derive(Default)]
-struct BodySink {
+pub(crate) struct BodySink {
   out: RefCell<String>,
   anchor: RefCell<Option<OpenAnchor>>,
   links: RefCell<AnchorHrefs>,
 }
 
-struct OpenAnchor {
+impl BodySink {
+  pub(crate) fn out(&self) -> String {
+    self.out.borrow().clone()
+  }
+
+  pub(crate) fn anchor(&self) -> Option<OpenAnchor> {
+    self.anchor.borrow().clone()
+  }
+
+  pub(crate) fn links(&self) -> AnchorHrefs {
+    self.links.borrow().clone()
+  }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct OpenAnchor {
   href: String,
   start: usize,
   depth: u32,
@@ -638,7 +686,7 @@ mod tests {
   use super::*;
 
   fn giko_body_text(raw: &str) -> String {
-    giko_body(raw, None, LinkDetection::None).text
+    parse_giko_post_body(raw, None, LinkDetection::None).text
   }
 
   fn links_of(body: &PostBody) -> Vec<(&str, Option<u64>, Option<&str>)> {
@@ -656,7 +704,7 @@ mod tests {
   }
 
   fn web_texts(text: &str, detection: LinkDetection) -> Vec<(&str, String)> {
-    web_links(text, detection)
+    mark_web_links(text, detection)
       .map(|(range, url)| (&text[range], url))
       .collect()
   }
@@ -666,7 +714,7 @@ mod tests {
     let base = Url::parse("https://kizuna.5ch.io/news/").unwrap();
     let raw = " <a href=\"../test/read.cgi/news/123/12\" target=\"_blank\">&gt;&gt;12</a> <br> \
                <a href=\"javascript:alert(1)\">&gt;&gt;3</a> &gt;&gt;4 ";
-    let body = giko_body(raw, Some(&base), LinkDetection::Strict);
+    let body = parse_giko_post_body(raw, Some(&base), LinkDetection::Strict);
     assert_eq!(body.text, ">>12\n>>3 >>4");
     assert_eq!(
       links_of(&body),
@@ -680,7 +728,7 @@ mod tests {
         (">>4", Some(4), None),
       ]
     );
-    let absolute = giko_body(
+    let absolute = parse_giko_post_body(
       "<a href=\"https://a.example/x\">&gt;&gt;7</a>",
       None,
       LinkDetection::Strict,
@@ -690,7 +738,8 @@ mod tests {
       links_of(&absolute),
       [(">>7", Some(7), Some("https://a.example/x"))]
     );
-    let unresolved = giko_body("<a href=\"x/1\">&gt;&gt;1</a>", None, LinkDetection::Strict);
+    let unresolved =
+      parse_giko_post_body("<a href=\"x/1\">&gt;&gt;1</a>", None, LinkDetection::Strict);
     assert_eq!(links_of(&unresolved), [(">>1", Some(1), None)]);
   }
 
@@ -746,7 +795,7 @@ mod tests {
 
   #[test]
   fn web_links_sit_beside_post_anchors() {
-    let body = giko_body(
+    let body = parse_giko_post_body(
       " &gt;&gt;2 http://a.example/x <br> <a href=\"https://b.example\">here</a> ",
       None,
       LinkDetection::Strict,

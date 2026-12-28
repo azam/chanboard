@@ -2,6 +2,10 @@
 pub enum Error {
   #[error("IO error: {0}")]
   Io(#[from] std::io::Error),
+  #[error("UTF-8 error: {0}")]
+  Utf8(#[from] std::str::Utf8Error),
+  #[error("")]
+  TryFromInt(#[from] std::num::TryFromIntError),
   #[error("Board error: {0}")]
   Board(#[from] kanichan::Error),
   #[error("TOML serialization error: {0}")]

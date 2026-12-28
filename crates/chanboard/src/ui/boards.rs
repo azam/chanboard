@@ -198,46 +198,46 @@ impl BoardsTree {
           BoardSet::query(
             bcx,
             None,
-            Some(&[QueryOrder::<BoardSetTable>::asc(BoardSetField::Position)]),
+            Some(&[QueryOrder::<BoardSetTable>::field(BoardSetField::Position)]),
           ),
           Category::query(
             bcx,
             None,
             Some(&[
-              QueryOrder::asc(CategoryField::BoardSetId),
-              QueryOrder::asc(CategoryField::Position),
+              QueryOrder::field(CategoryField::BoardSetId),
+              QueryOrder::field(CategoryField::Position),
             ]),
           ),
           Board::query(
             bcx,
             None,
             Some(&[
-              QueryOrder::asc(BoardField::BoardSetId),
-              QueryOrder::asc(BoardField::Title),
+              QueryOrder::field(BoardField::BoardSetId),
+              QueryOrder::field(BoardField::Title),
             ]),
           ),
           CategoryBoard::query(
             bcx,
             None,
             Some(&[
-              QueryOrder::asc(CategoryBoardField::BoardSetId),
-              QueryOrder::asc(CategoryBoardField::Position),
+              QueryOrder::field(CategoryBoardField::BoardSetId),
+              QueryOrder::field(CategoryBoardField::Position),
             ]),
           ),
           Board::query(
             bcx,
             Some(&starred_expr),
             Some(&[
-              QueryOrder::asc(BoardField::FetchedAt),
-              QueryOrder::asc(BoardField::Id),
+              QueryOrder::field(BoardField::FetchedAt),
+              QueryOrder::field(BoardField::Id),
             ]),
           ),
           Board::query(
             bcx,
             Some(&scheduled_expr),
             Some(&[
-              QueryOrder::asc(BoardField::FetchedAt),
-              QueryOrder::asc(BoardField::Id),
+              QueryOrder::field(BoardField::FetchedAt),
+              QueryOrder::field(BoardField::Id),
             ]),
           ),
         )
@@ -435,8 +435,7 @@ impl BoardsTree {
       Some(TreeNode::Category(category)) => {
         let icon_name = if category
           .attrs()
-          .map(|attrs| attrs.is_expanded)
-          .flatten()
+          .and_then(|attrs| attrs.is_expanded)
           .unwrap_or(false)
         {
           IconName::FolderOpen
@@ -514,13 +513,13 @@ impl BoardsTree {
                     session
                       .read_with(cx, |session, cx| {
                         session.boards.read_with(cx, |bcx, _| {
-                          let board = Board::get(&bcx, board_id.board_set_id(), board_id.id())
+                          let board = Board::get(bcx, board_id.board_set_id(), board_id.id())
                             .expect("failed reading board")
                             .expect("board missing");
                           let mut attrs = board.attrs().copied().unwrap_or_default();
                           attrs.is_starred = Some(!is_starred);
                           Board::set_attrs(
-                            &bcx,
+                            bcx,
                             board_id.board_set_id(),
                             board_id.id(),
                             Some(attrs),

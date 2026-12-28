@@ -136,9 +136,9 @@ impl ScheduledThreadsTable {
         bcx,
         Some(&is_scheduled),
         Some(&[
-          QueryOrder::asc(ThreadField::BoardSetId),
-          QueryOrder::asc(ThreadField::BoardId),
-          QueryOrder::asc(ThreadField::CreatedAt),
+          QueryOrder::field(ThreadField::BoardSetId),
+          QueryOrder::field(ThreadField::BoardId),
+          QueryOrder::field(ThreadField::CreatedAt),
         ]),
       )?;
       let mut rows = Vec::with_capacity(threads.len());

@@ -101,8 +101,11 @@ pub(crate) enum Pred {
 pub enum AttrsValue {
   /// `Null`.
   Null,
+  /// A whole number. `true` and `false` are stored as `1` and `0`.
   Integer(i64),
+  /// A floating-point number.
   Real(f64),
+  /// A string.
   Text(String),
 }
 

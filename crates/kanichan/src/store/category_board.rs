@@ -15,6 +15,11 @@ pub fn create<T: AttrsExt>(
       SELECT categories.board_set_id
       FROM categories
       WHERE categories.id = category_boards.category_id
+    ), (
+      SELECT board_sets.board_type
+      FROM categories
+      JOIN board_sets ON board_sets.id = categories.board_set_id
+      WHERE categories.id = category_boards.category_id
     ), category_id, board_id, id, position, attrs",
       params![
         value.category_id(),
@@ -28,8 +33,9 @@ pub fn create<T: AttrsExt>(
           row.get(1)?,
           row.get(2)?,
           row.get(3)?,
-          required_u64(row, 4)?,
-          attrs(row, 5)?,
+          row.get(4)?,
+          required_u64(row, 5)?,
+          attrs(row, 6)?,
         ))
       },
     )
@@ -62,6 +68,11 @@ pub fn delete<T: AttrsExt>(conn: &Connection, id: i64) -> Result<CategoryBoard<T
       SELECT categories.board_set_id
       FROM categories
       WHERE categories.id = category_boards.category_id
+    ), (
+      SELECT board_sets.board_type
+      FROM categories
+      JOIN board_sets ON board_sets.id = categories.board_set_id
+      WHERE categories.id = category_boards.category_id
     ), category_id, board_id, id, position, attrs",
       params![id],
       |row| {
@@ -70,8 +81,9 @@ pub fn delete<T: AttrsExt>(conn: &Connection, id: i64) -> Result<CategoryBoard<T
           row.get(1)?,
           row.get(2)?,
           row.get(3)?,
-          required_u64(row, 4)?,
-          attrs(row, 5)?,
+          row.get(4)?,
+          required_u64(row, 5)?,
+          attrs(row, 6)?,
         ))
       },
     )
@@ -99,10 +111,11 @@ pub(crate) fn get<T: AttrsExt>(
 ) -> Result<Option<CategoryBoard<T>>, Error> {
   conn
     .query_one(
-      "SELECT categories.board_set_id, category_boards.category_id, category_boards.board_id,
+      "SELECT categories.board_set_id, board_sets.board_type, category_boards.category_id, category_boards.board_id,
         category_boards.id, category_boards.position, category_boards.attrs
       FROM category_boards
       JOIN categories ON categories.id = category_boards.category_id
+      JOIN board_sets ON board_sets.id = categories.board_set_id
       WHERE category_boards.id = ?1",
       params![id],
       try_map_row,
@@ -117,8 +130,9 @@ fn try_map_row<T: AttrsExt>(row: &Row<'_>) -> rusqlite::Result<CategoryBoard<T>>
     row.get(1)?,
     row.get(2)?,
     row.get(3)?,
-    required_u64(row, 4)?,
-    attrs(row, 5)?,
+    row.get(4)?,
+    required_u64(row, 5)?,
+    attrs(row, 6)?,
   ))
 }
 
@@ -129,10 +143,11 @@ pub(crate) fn query<T: AttrsExt>(
 ) -> Result<Vec<CategoryBoard<T>>, Error> {
   let (where_sql, order_sql, params) = query_clauses(expr, order);
   let sql = format!(
-    "SELECT categories.board_set_id, category_boards.category_id, category_boards.board_id,
+    "SELECT categories.board_set_id, board_sets.board_type, category_boards.category_id, category_boards.board_id,
       category_boards.id, category_boards.position, category_boards.attrs
     FROM category_boards
-    JOIN categories ON categories.id = category_boards.category_id{where_sql}{order_sql}"
+    JOIN categories ON categories.id = category_boards.category_id
+    JOIN board_sets ON board_sets.id = categories.board_set_id{where_sql}{order_sql}"
   );
   conn
     .prepare(&sql)?
@@ -142,8 +157,9 @@ pub(crate) fn query<T: AttrsExt>(
         row.get(1)?,
         row.get(2)?,
         row.get(3)?,
-        required_u64(row, 4)?,
-        attrs(row, 5)?,
+        row.get(4)?,
+        required_u64(row, 5)?,
+        attrs(row, 6)?,
       ))
     })?
     .collect()
@@ -155,10 +171,11 @@ pub(crate) fn all_in_board_set<T: AttrsExt>(
 ) -> Result<Vec<CategoryBoard<T>>, Error> {
   conn
     .prepare(
-      "SELECT categories.board_set_id, category_boards.category_id, category_boards.board_id,
+      "SELECT categories.board_set_id, board_sets.board_type, category_boards.category_id, category_boards.board_id,
       category_boards.id, category_boards.position, category_boards.attrs
     FROM category_boards
     JOIN categories ON categories.id = category_boards.category_id
+    JOIN board_sets ON board_sets.id = categories.board_set_id
     WHERE categories.board_set_id = ?1
     ORDER BY category_boards.position",
     )?
@@ -168,8 +185,9 @@ pub(crate) fn all_in_board_set<T: AttrsExt>(
         row.get(1)?,
         row.get(2)?,
         row.get(3)?,
-        required_u64(row, 4)?,
-        attrs(row, 5)?,
+        row.get(4)?,
+        required_u64(row, 5)?,
+        attrs(row, 6)?,
       ))
     })?
     .collect()
@@ -182,10 +200,11 @@ pub(crate) fn all_in_category<T: AttrsExt>(
 ) -> Result<Vec<CategoryBoard<T>>, Error> {
   conn
     .prepare(
-      "SELECT categories.board_set_id, category_boards.category_id, category_boards.board_id,
+      "SELECT categories.board_set_id, board_sets.board_type, category_boards.category_id, category_boards.board_id,
       category_boards.id, category_boards.position, category_boards.attrs
     FROM category_boards
     JOIN categories ON categories.id = category_boards.category_id
+    JOIN board_sets ON board_sets.id = categories.board_set_id
     WHERE categories.board_set_id = ?1 AND category_boards.category_id = ?2
     ORDER BY category_boards.position",
     )?
@@ -195,8 +214,9 @@ pub(crate) fn all_in_category<T: AttrsExt>(
         row.get(1)?,
         row.get(2)?,
         row.get(3)?,
-        required_u64(row, 4)?,
-        attrs(row, 5)?,
+        row.get(4)?,
+        required_u64(row, 5)?,
+        attrs(row, 6)?,
       ))
     })?
     .collect()
@@ -226,7 +246,7 @@ mod tests {
     let matched = query::<Empty>(
       &conn,
       Some(&QueryExpr::field(CategoryBoardField::CategoryId).eq(1)),
-      Some(&[QueryOrder::asc(CategoryBoardField::Position)]),
+      Some(&[QueryOrder::field(CategoryBoardField::Position)]),
     )
     .unwrap();
     assert_eq!(
@@ -237,6 +257,7 @@ mod tests {
       [1, 2]
     );
     assert_eq!(matched[0].board_set_id(), 1);
+    assert_eq!(matched[0].board_type(), crate::BoardType::Giko);
   }
 
   #[test]

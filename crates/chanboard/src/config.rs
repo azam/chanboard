@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::html::LinkDetection;
 use crate::http::USER_AGENT_DEFAULT;
 use crate::labels::{DEFAULT_LANG, DEFAULT_LOCALE};
 use crate::theme::{Axis, ColorScheme};
@@ -168,4 +167,19 @@ impl ThumbnailSize {
       Self::Large => 320.,
     }
   }
+}
+
+/// Which plain text in a post body becomes a web link.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LinkDetection {
+  /// `http://` and `https://` only.
+  Strict,
+  /// Also a scheme missing its leading letters, such as `ttp://` or `tps://`.
+  #[default]
+  Lenient,
+  /// Also domain-like text without a scheme, such as `example.com/xyz`.
+  Loose,
+  /// No links in plain text.
+  None,
 }

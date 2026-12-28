@@ -11,6 +11,11 @@ pub fn create<T: AttrsExt>(conn: &Connection, value: &Thread<T>) -> Result<Threa
       SELECT b.board_set_id
       FROM boards b
       WHERE b.id = threads.board_id
+    ), (
+      SELECT bs.board_type
+      FROM boards b
+      JOIN board_sets bs ON bs.id = b.board_set_id
+      WHERE b.id = threads.board_id
     ), board_id, id, key, title, created_at, fetched_at, post_count, (
       SELECT MAX(p.fetched_at)
       FROM posts p
@@ -44,6 +49,11 @@ pub fn delete<T: AttrsExt>(conn: &Connection, id: i64) -> Result<Thread<T>, Erro
     RETURNING (
       SELECT b.board_set_id
       FROM boards b
+      WHERE b.id = threads.board_id
+    ), (
+      SELECT bs.board_type
+      FROM boards b
+      JOIN board_sets bs ON bs.id = b.board_set_id
       WHERE b.id = threads.board_id
     ), threads.board_id, threads.id, threads.key, threads.title, threads.created_at,
     threads.fetched_at, threads.post_count, (
@@ -93,6 +103,11 @@ pub fn upsert<T: AttrsExt>(
       RETURNING (
         SELECT b.board_set_id
         FROM boards b
+        WHERE b.id = threads.board_id
+      ), (
+        SELECT bs.board_type
+        FROM boards b
+        JOIN board_sets bs ON bs.id = b.board_set_id
         WHERE b.id = threads.board_id
       ), threads.board_id, threads.id, threads.key, threads.title, threads.created_at,
       threads.fetched_at, threads.post_count, (
@@ -154,6 +169,11 @@ pub fn update_from_posts<T: AttrsExt>(
       SELECT b.board_set_id
       FROM boards b
       WHERE b.id = threads.board_id
+    ), (
+      SELECT bs.board_type
+      FROM boards b
+      JOIN board_sets bs ON bs.id = b.board_set_id
+      WHERE b.id = threads.board_id
     ), threads.board_id, threads.id, threads.key, threads.title, threads.created_at,
     threads.fetched_at, threads.post_count, (
       SELECT MAX(p.fetched_at)
@@ -178,7 +198,7 @@ pub(crate) fn query<T: AttrsExt>(
 ) -> Result<Vec<Thread<T>>, Error> {
   let (where_sql, order_sql, params) = query_clauses(expr, order);
   let sql = format!(
-    "SELECT boards.board_set_id, threads.board_id, threads.id, threads.key, threads.title,
+    "SELECT boards.board_set_id, board_sets.board_type, threads.board_id, threads.id, threads.key, threads.title,
       threads.created_at, threads.fetched_at, threads.post_count, (
         SELECT MAX(p.fetched_at)
         FROM posts p
@@ -191,7 +211,8 @@ pub(crate) fn query<T: AttrsExt>(
       COALESCE(CAST(threads.post_count AS REAL) / NULLIF(CAST(unixepoch('subsec') * 1000 AS INTEGER) - threads.created_at, 0) * 86400000, 0.0) AS velocity,
       threads.is_deleted, threads.is_archived, threads.attrs
     FROM threads
-    JOIN boards ON boards.id = threads.board_id{where_sql}{order_sql}"
+    JOIN boards ON boards.id = threads.board_id
+    JOIN board_sets ON board_sets.id = boards.board_set_id{where_sql}{order_sql}"
   );
   conn
     .prepare(&sql)?
@@ -207,7 +228,7 @@ pub(crate) fn get<T: AttrsExt>(
 ) -> Result<Option<Thread<T>>, Error> {
   conn
     .prepare(
-      "SELECT b.board_set_id, t.board_id, t.id, t.key, t.title, t.created_at, t.fetched_at, t.post_count, (
+      "SELECT b.board_set_id, bs.board_type, t.board_id, t.id, t.key, t.title, t.created_at, t.fetched_at, t.post_count, (
       SELECT MAX(p.fetched_at)
       FROM posts p
       WHERE p.thread_id = t.id
@@ -220,6 +241,7 @@ pub(crate) fn get<T: AttrsExt>(
     t.is_deleted, t.is_archived, t.attrs
     FROM threads t
     JOIN boards b ON b.id = t.board_id AND b.board_set_id = ?1
+    JOIN board_sets bs ON bs.id = b.board_set_id
     WHERE t.board_id = ?2 AND t.id = ?3",
     )?
     .query_one(params![board_set_id, board_id, id], try_map_row)
@@ -275,13 +297,14 @@ fn try_map_row<T: AttrsExt>(row: &Row<'_>) -> rusqlite::Result<Thread<T>> {
     row.get(4)?,
     row.get(5)?,
     row.get(6)?,
-    optional_u64(row, 7)?,
-    row.get(8)?,
-    optional_u64(row, 9)?,
-    row.get(10)?,
+    row.get(7)?,
+    optional_u64(row, 8)?,
+    row.get(9)?,
+    optional_u64(row, 10)?,
     row.get(11)?,
     row.get(12)?,
-    attrs(row, 13)?,
+    row.get(13)?,
+    attrs(row, 14)?,
   ))
 }
 
@@ -295,13 +318,14 @@ fn map_row<T: AttrsExt>(row: &Row<'_>) -> Result<Thread<T>, Error> {
     row.get(4)?,
     row.get(5)?,
     row.get(6)?,
-    optional_u64(row, 7)?,
-    row.get(8)?,
-    optional_u64(row, 9)?,
-    row.get(10)?,
+    row.get(7)?,
+    optional_u64(row, 8)?,
+    row.get(9)?,
+    optional_u64(row, 10)?,
     row.get(11)?,
     row.get(12)?,
-    attrs(row, 13)?,
+    row.get(13)?,
+    attrs(row, 14)?,
   ))
 }
 
@@ -311,7 +335,7 @@ mod tests {
 
   use super::super::init;
   use super::*;
-  use crate::{Blob, Empty, SortDirection, ThreadField};
+  use crate::{Blob, Empty, ThreadField};
 
   fn connection() -> Connection {
     let dir = tempfile::tempdir().expect("Failed creating temporary directory");
@@ -343,6 +367,7 @@ mod tests {
   ) -> Thread<T> {
     Thread::new(
       0,
+      crate::BoardType::Giko,
       1,
       -1,
       key.into(),
@@ -367,6 +392,7 @@ mod tests {
     let inserted = upsert(&conn, vec![thread("100", "first", 3)]).unwrap();
     assert_eq!(inserted.len(), 1);
     assert_eq!(inserted[0].board_set_id(), 1);
+    assert_eq!(inserted[0].board_type(), crate::BoardType::Giko);
     assert!(inserted[0].id() > 0);
     assert_eq!(inserted[0].title(), Some("first"));
     assert_eq!(inserted[0].post_count(), Some(3));
@@ -380,6 +406,7 @@ mod tests {
 
     let deleted = Thread::<Empty>::new(
       0,
+      crate::BoardType::Giko,
       1,
       -1,
       "100".into(),
@@ -425,7 +452,7 @@ mod tests {
     let listed = query::<Empty>(
       &conn,
       None,
-      Some(&[QueryOrder::desc(ThreadField::Velocity)]),
+      Some(&[QueryOrder::field(ThreadField::Velocity).desc()]),
     )
     .unwrap();
     assert_eq!(listed[0].id(), updated[0].id());
@@ -451,7 +478,7 @@ mod tests {
     assert_eq!(kept[0].title(), Some("edited"));
     assert_eq!(kept[0].attrs(), Some(&blob));
 
-    let listed = query::<Empty>(&conn, None, Some(&[QueryOrder::asc(ThreadField::Key)])).unwrap();
+    let listed = query::<Empty>(&conn, None, Some(&[QueryOrder::field(ThreadField::Key)])).unwrap();
     assert_eq!(listed[0].attrs(), Some(&Empty));
     let fresh = upsert(&conn, vec![thread("200", "second", 1)]).unwrap();
     assert_eq!(fresh[0].attrs(), None);
@@ -462,7 +489,7 @@ mod tests {
     let conn = connection();
     upsert(&conn, vec![thread("200", "b", 1), thread("100", "a", 9)]).unwrap();
 
-    let by_key = query::<Empty>(&conn, None, Some(&[QueryOrder::asc(ThreadField::Key)])).unwrap();
+    let by_key = query::<Empty>(&conn, None, Some(&[QueryOrder::field(ThreadField::Key)])).unwrap();
     assert_eq!(
       by_key.iter().map(|thread| thread.key()).collect::<Vec<_>>(),
       ["100", "200"]
@@ -471,7 +498,7 @@ mod tests {
     let by_count = query::<Empty>(
       &conn,
       None,
-      Some(&[QueryOrder::desc(ThreadField::PostCount)]),
+      Some(&[QueryOrder::field(ThreadField::PostCount).desc()]),
     )
     .unwrap();
     assert_eq!(
@@ -485,7 +512,7 @@ mod tests {
     let by_velocity = query::<Empty>(
       &conn,
       None,
-      Some(&[QueryOrder::desc(ThreadField::Velocity)]),
+      Some(&[QueryOrder::field(ThreadField::Velocity).desc()]),
     )
     .unwrap();
     assert_eq!(
@@ -592,7 +619,7 @@ mod tests {
           .eq(1)
           .and(QueryExpr::field(crate::ThreadField::Key).eq("100")),
       ),
-      Some(&[crate::QueryOrder::asc(crate::ThreadField::Key)]),
+      Some(&[crate::QueryOrder::field(crate::ThreadField::Key)]),
     )
     .unwrap();
     assert_eq!(matched.len(), 1);
@@ -636,19 +663,22 @@ mod tests {
 
     // NULL sorts first in SQLite.
     assert_eq!(
-      keys(None, QueryOrder::asc(ThreadField::FetchedPostAt)),
+      keys(None, QueryOrder::field(ThreadField::FetchedPostAt)),
       ["300", "200", "100"]
     );
     assert_eq!(
-      keys(None, QueryOrder::desc(ThreadField::FetchedPostCount)),
+      keys(
+        None,
+        QueryOrder::field(ThreadField::FetchedPostCount).desc()
+      ),
       ["200", "100", "300"]
     );
     assert_eq!(
-      keys(None, QueryOrder::desc(ThreadField::Velocity)),
+      keys(None, QueryOrder::field(ThreadField::Velocity).desc()),
       ["300", "100", "200"]
     );
 
-    let by_key = || QueryOrder::asc(ThreadField::Key);
+    let by_key = || QueryOrder::field(ThreadField::Key);
     assert_eq!(
       keys(
         Some(QueryExpr::field(ThreadField::FetchedPostAt).eq(30)),
@@ -693,8 +723,8 @@ mod tests {
       // Parameters of the condition come before those of the order.
       Some(&QueryExpr::field(ThreadField::BoardId).eq(1)),
       Some(&[
-        QueryOrder::attrs(starred, SortDirection::Desc),
-        QueryOrder::asc(ThreadField::Key),
+        QueryOrder::attrs(starred).desc(),
+        QueryOrder::field(ThreadField::Key),
       ]),
     )
     .unwrap();

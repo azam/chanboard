@@ -54,6 +54,7 @@ where
   T: AttrsExt,
 {
   board_set_id: i64,
+  board_type: BoardType,
   category_id: i64,
   board_id: i64,
   id: i64,
@@ -64,6 +65,7 @@ where
 impl<T: AttrsExt> CategoryBoard<T> {
   pub(crate) fn new(
     board_set_id: i64,
+    board_type: BoardType,
     category_id: i64,
     board_id: i64,
     id: i64,
@@ -72,6 +74,7 @@ impl<T: AttrsExt> CategoryBoard<T> {
   ) -> Self {
     Self {
       board_set_id,
+      board_type,
       category_id,
       board_id,
       id,
@@ -83,6 +86,11 @@ impl<T: AttrsExt> CategoryBoard<T> {
   /// Board set the row belongs to.
   pub fn board_set_id(&self) -> i64 {
     self.board_set_id
+  }
+
+  /// Board software family of the board set.
+  pub fn board_type(&self) -> BoardType {
+    self.board_type
   }
 
   /// Category the link belongs to.
@@ -127,6 +135,8 @@ impl<T: AttrsExt> CategoryBoard<T> {
       bcx.connection(),
       &Self::new(
         board_set_id,
+        crate::store::board_set::board_type(bcx.connection(), board_set_id)?
+          .ok_or(Error::BoardSetNotFound)?,
         category_id,
         board_id,
         UNSET_ID,
@@ -181,5 +191,58 @@ impl<T: AttrsExt> CategoryBoard<T> {
     C: Fetcher,
   {
     crate::store::category_board::delete(bcx.connection(), self.id())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::Blob;
+  use crate::test_support::context;
+
+  #[test]
+  fn category_board_can_be_created_read_updated_and_deleted() {
+    let bcx = context(
+      "INSERT INTO board_sets (id, position, board_type, title) VALUES (1, 0, 'giko', 'set');
+       INSERT INTO boards (board_set_id, id, key, title) VALUES (1, 1, 'news', 'News');
+       INSERT INTO categories (id, board_set_id, position, title) VALUES (1, 1, 0, 'Cat');",
+    );
+    let created = CategoryBoard::<Blob>::create(&bcx, 1, 1, 1, 0, None).unwrap();
+    assert!(created.id() > 0);
+    assert_eq!(created.board_id(), 1);
+    assert_eq!(
+      CategoryBoard::<Blob>::get(&bcx, created.id())
+        .unwrap()
+        .unwrap()
+        .category_id(),
+      1
+    );
+
+    let blob = Blob::new(br#"{"pin":true}"#.to_vec());
+    let updated = CategoryBoard::set_attrs(&bcx, created.id(), Some(blob.clone()))
+      .unwrap()
+      .unwrap();
+    assert_eq!(updated.attrs(), Some(&blob));
+    assert!(
+      CategoryBoard::<Blob>::set_attrs(&bcx, 99, None)
+        .unwrap()
+        .is_none()
+    );
+
+    let listed = CategoryBoard::<Blob>::query(
+      &bcx,
+      Some(&QueryExpr::field(CategoryBoardField::CategoryId).eq(1)),
+      Some(&[QueryOrder::field(CategoryBoardField::Position)]),
+    )
+    .unwrap();
+    assert_eq!(listed.len(), 1);
+
+    let deleted = created.delete(&bcx).unwrap();
+    assert_eq!(deleted.id(), created.id());
+    assert!(
+      CategoryBoard::<Blob>::get(&bcx, created.id())
+        .unwrap()
+        .is_none()
+    );
   }
 }

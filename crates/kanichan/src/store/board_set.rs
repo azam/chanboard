@@ -266,7 +266,7 @@ mod tests {
     let ordered = query::<Empty>(
       &conn,
       None,
-      Some(&[crate::QueryOrder::asc(crate::BoardSetField::Title)]),
+      Some(&[crate::QueryOrder::field(crate::BoardSetField::Title)]),
     )
     .unwrap();
     assert_eq!(

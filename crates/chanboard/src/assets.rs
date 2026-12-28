@@ -88,9 +88,9 @@ impl RenderOnce for AppIconName {
   }
 }
 
-impl Into<Icon> for AppIconName {
-  fn into(self) -> Icon {
-    self.build_icon()
+impl From<AppIconName> for Icon {
+  fn from(value: AppIconName) -> Self {
+    value.build_icon()
   }
 }
 
@@ -100,8 +100,8 @@ impl IconNameExt for AppIconName {
   }
 }
 
-impl Into<AnyElement> for AppIconName {
-  fn into(self) -> AnyElement {
-    self.build_icon().into_any_element()
+impl From<AppIconName> for AnyElement {
+  fn from(value: AppIconName) -> Self {
+    value.build_icon().into_any_element()
   }
 }

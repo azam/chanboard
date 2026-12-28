@@ -77,6 +77,7 @@ where
   T: AttrsExt,
 {
   board_set_id: i64,
+  board_type: BoardType,
   board_id: i64,
   thread_id: i64,
   id: i64,
@@ -95,6 +96,7 @@ where
 impl<T: AttrsExt> Post<T> {
   pub(crate) fn new(
     board_set_id: i64,
+    board_type: BoardType,
     board_id: i64,
     thread_id: i64,
     id: i64,
@@ -111,6 +113,7 @@ impl<T: AttrsExt> Post<T> {
   ) -> Self {
     Self {
       board_set_id,
+      board_type,
       board_id,
       thread_id,
       id,
@@ -130,6 +133,11 @@ impl<T: AttrsExt> Post<T> {
   /// Board set the row belongs to.
   pub fn board_set_id(&self) -> i64 {
     self.board_set_id
+  }
+
+  /// Board software family of the board set.
+  pub fn board_type(&self) -> BoardType {
+    self.board_type
   }
 
   /// Board the row belongs to.
@@ -218,7 +226,7 @@ impl<T: AttrsExt> Post<T> {
 mod tests {
   use super::*;
   use crate::test_support::{TestContext, context};
-  use crate::{AttrsExpr, AttrsPath, QueryField, SortDirection};
+  use crate::{AttrsExpr, AttrsPath, QueryField};
 
   const SEED: &str = r#"
     INSERT INTO board_sets (id, position, board_type, title) VALUES
@@ -275,14 +283,14 @@ mod tests {
       (PostField::IsDeleted, [1, 3, 2], [2, 1, 3]),
       (PostField::IsArchived, [1, 2, 3], [3, 1, 2]),
     ] {
-      let by_id = QueryOrder::asc(PostField::Id);
+      let by_id = QueryOrder::field(PostField::Id);
       assert_eq!(
-        ids(&bcx, None, &[QueryOrder::asc(field), by_id.clone()]),
+        ids(&bcx, None, &[QueryOrder::field(field), by_id.clone()]),
         asc,
         "{field:?} ascending"
       );
       assert_eq!(
-        ids(&bcx, None, &[QueryOrder::desc(field), by_id]),
+        ids(&bcx, None, &[QueryOrder::field(field).desc(), by_id]),
         desc,
         "{field:?} descending"
       );
@@ -308,7 +316,7 @@ mod tests {
       (field(PostField::IsArchived).eq(true), vec![3]),
     ] {
       assert_eq!(
-        ids(&bcx, Some(&expr), &[QueryOrder::asc(PostField::Id)]),
+        ids(&bcx, Some(&expr), &[QueryOrder::field(PostField::Id)]),
         expected,
         "{expr:?}"
       );
@@ -321,9 +329,14 @@ mod tests {
     let scored = QueryExpr::attrs(attr("score").gt(2));
     assert_eq!(ids(&bcx, Some(&scored), &[]), [2]);
     // Numbers compare as numbers, so 10 is above 2. A missing value sorts first.
-    let by_score = |direction| [QueryOrder::attrs(attr("score"), direction)];
-    assert_eq!(ids(&bcx, None, &by_score(SortDirection::Asc)), [3, 1, 2]);
-    assert_eq!(ids(&bcx, None, &by_score(SortDirection::Desc)), [2, 1, 3]);
+    assert_eq!(
+      ids(&bcx, None, &[QueryOrder::attrs(attr("score"))]),
+      [3, 1, 2]
+    );
+    assert_eq!(
+      ids(&bcx, None, &[QueryOrder::attrs(attr("score")).desc()]),
+      [2, 1, 3]
+    );
   }
 
   #[test]
@@ -334,8 +347,8 @@ mod tests {
       .and(QueryExpr::attrs(attr("score").ge(2)))
       .or(field(PostField::Body).like("a %"));
     let order = [
-      QueryOrder::asc(PostField::IsDeleted),
-      QueryOrder::attrs(attr("score"), SortDirection::Desc),
+      QueryOrder::field(PostField::IsDeleted),
+      QueryOrder::attrs(attr("score")).desc(),
     ];
     assert_eq!(ids(&bcx, Some(&expr), &order), [1, 3, 2]);
   }

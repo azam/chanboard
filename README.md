@@ -7,7 +7,7 @@
 
 ChanBoard is a desktop viewer for 5ch and other 2ch-style boards. It shows the board list, the threads of a board, and the posts of a thread, and it can update boards and threads on a schedule. Posts with pictures show thumbnails, and the interface is available in English and Japanese.
 
-ChanBoard（ちゃんボード）は、5ちゃんねるなど 2ちゃんねる型掲示板のデスクトップビューアーです。板一覧、板のスレッド一覧、スレッドのレスを表示し、板とスレッドを定期的に更新できます。画像付きのレスはサムネイルで表示され、画面は英語と日本語に対応しています。
+ChanBoard（ちゃんボード）は、5ちゃんねるなど 2ちゃんねる型掲示板のデスクトップ用専用ブラウザです。板一覧、板のスレッド一覧、スレッドのレスを表示し、板とスレッドを定期的に更新できます。画像付きのレスはサムネイルで表示され、画面は英語と日本語に対応しています。
 
 ## Download | ダウンロード
 

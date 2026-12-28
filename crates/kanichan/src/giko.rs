@@ -232,6 +232,7 @@ fn thread_from_line<B: AttrsExt, T: AttrsExt>(
   let (title, post_count) = split_count(title);
   Ok(Some(Thread::new(
     board.board_set_id(),
+    board.board_type(),
     board.id(),
     UNSET_ID,
     key.to_string(),
@@ -322,6 +323,7 @@ fn post_from_line<B: AttrsExt, T: AttrsExt, P: AttrsExt>(
   let user_id = poster_id(&date);
   Some(Post::new(
     board.board_set_id(),
+    board.board_type(),
     board.id(),
     thread.id(),
     UNSET_ID,
@@ -641,8 +643,8 @@ mod tests {
   use std::sync::Mutex;
 
   use super::*;
-  use crate::Empty;
   use crate::test_support::{BytesResponse, ready};
+  use crate::{BoardType, Empty};
 
   fn sjis(text: &str) -> Vec<u8> {
     SHIFT_JIS.encode(text).0.into_owned()
@@ -651,6 +653,7 @@ mod tests {
   fn board(server: Option<&str>, key: &str) -> Board {
     Board::new(
       7,
+      BoardType::Giko,
       8,
       key.into(),
       "board".to_string(),
@@ -664,6 +667,7 @@ mod tests {
   fn sample(key: &str) -> Thread {
     Thread::new(
       7,
+      BoardType::Giko,
       8,
       9,
       key.into(),

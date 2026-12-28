@@ -26,7 +26,7 @@ use crate::events::{ConfigEvent, StateEvent};
 use crate::html::render_html_text;
 use crate::labels::DateTimeFormat;
 use crate::session::{HasWeakSession, Session};
-use crate::types::{Board, BoardSet, Thread, ThreadAttrs, board_scheduled};
+use crate::types::{Board, Thread, ThreadAttrs, board_scheduled};
 use crate::ui::header::Header;
 
 pub(crate) struct ThreadsTable {
@@ -177,17 +177,13 @@ impl ThreadsTable {
       .session
       .read_with(cx, |session, _| session.state().selected_board.clone())
       .expect("failed reading session");
-    println!("ThreadsTable::load {:?}", selected_board_id);
     let (board, board_url) = match selected_board_id {
       Some(board_id) => self.session.read_with(cx, |session, cx| {
         let bcx = session.boards.read(cx);
         let board = Board::get(bcx, board_id.board_set_id(), board_id.id())?;
-        let board_type =
-          BoardSet::get(bcx, board_id.board_set_id())?.map(|board_set| board_set.board_type());
         let board_url = board
           .as_ref()
-          .zip(board_type)
-          .and_then(|(board, board_type)| board.url(board_type).ok());
+          .and_then(|board| board.url(board.board_type()).ok());
         Ok::<_, Error>((board, board_url))
       })??,
       None => (None, None),
@@ -378,12 +374,10 @@ impl ThreadsDataTable {
 
   pub(crate) fn load(&mut self, cx: &mut Context<TableState<Self>>) -> Result<(), Error> {
     let Some(board) = self.selected_board(cx) else {
-      println!("ThreadsDataTable::load no board");
       self.threads = SmallVec::new();
       cx.notify();
       return Ok(());
     };
-    println!("ThreadsDataTable::load {:?}", board);
     let order = self
       .state_threads_sort_by(cx)
       .query_order(self.state_threads_sort_direction(cx))?;
@@ -392,7 +386,6 @@ impl ThreadsDataTable {
       .and(QueryExpr::field(ThreadField::BoardId).eq(board.id()));
     let threads =
       self.read_board_context(cx, |bcx, _| Thread::query(bcx, Some(&expr), Some(&[order])))?;
-    println!("ThreadsDataTable::load threads {}", threads.len());
     self.threads = threads.into();
     cx.notify();
     Ok(())
@@ -621,11 +614,15 @@ impl ThreadsColumns {
     self,
     direction: SortDirection,
   ) -> Result<QueryOrder<ThreadTable>, Error> {
-    if self.is_attrs() {
-      Ok(QueryOrder::attrs(AttrsExpr::key(self.name())?, direction))
+    let order = if self.is_attrs() {
+      QueryOrder::attrs(AttrsExpr::key(self.name())?)
     } else {
-      Ok(QueryOrder::new(self.try_into()?, direction))
-    }
+      QueryOrder::field(self.try_into()?)
+    };
+    Ok(match direction {
+      SortDirection::Asc => order.asc(),
+      SortDirection::Desc => order.desc(),
+    })
   }
 
   #[inline]
@@ -825,7 +822,7 @@ mod tests {
       assert!(!column.is_attrs());
       assert_eq!(
         column.query_order(direction).unwrap(),
-        QueryOrder::new(field, direction)
+        QueryOrder::field(field).desc()
       );
     }
     for (column, key) in [
@@ -835,7 +832,7 @@ mod tests {
       assert!(column.is_attrs());
       assert_eq!(
         column.query_order(direction).unwrap(),
-        QueryOrder::attrs(AttrsExpr::key(key).unwrap(), direction)
+        QueryOrder::attrs(AttrsExpr::key(key).unwrap()).desc()
       );
       assert_eq!(key.parse::<ThreadsColumns>().unwrap(), column);
     }

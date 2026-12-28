@@ -40,6 +40,11 @@ pub fn upsert<T: AttrsExt>(conn: &Connection, posts: Vec<Post<T>>) -> Result<Vec
         SELECT b.board_set_id
         FROM boards b
         WHERE b.id = posts.board_id
+      ), (
+        SELECT bs.board_type
+        FROM boards b
+        JOIN board_sets bs ON bs.id = b.board_set_id
+        WHERE b.id = posts.board_id
       ), posts.board_id, posts.thread_id, posts.id, posts.position, posts.title, posts.user_name, posts.user_id,
       posts.body, posts.created_at, posts.fetched_at, posts.is_deleted, posts.is_archived, posts.attrs",
     )?;
@@ -76,11 +81,12 @@ pub(crate) fn query<T: AttrsExt>(
 ) -> Result<Vec<Post<T>>, Error> {
   let (where_sql, order_sql, params) = query_clauses(expr, order);
   let sql = format!(
-    "SELECT boards.board_set_id, posts.board_id, posts.thread_id, posts.id, posts.position,
+    "SELECT boards.board_set_id, board_sets.board_type, posts.board_id, posts.thread_id, posts.id, posts.position,
       posts.title, posts.user_name, posts.user_id, posts.body, posts.created_at, posts.fetched_at,
       posts.is_deleted, posts.is_archived, posts.attrs
       FROM posts
-      JOIN boards ON boards.id = posts.board_id{where_sql}{order_sql}"
+      JOIN boards ON boards.id = posts.board_id
+      JOIN board_sets ON board_sets.id = boards.board_set_id{where_sql}{order_sql}"
   );
   conn
     .prepare(&sql)?
@@ -95,8 +101,8 @@ fn map_row<T: AttrsExt>(row: &Row<'_>) -> Result<Post<T>, Error> {
     row.get(1)?,
     row.get(2)?,
     row.get(3)?,
-    required_u64(row, 4)?,
-    row.get(5)?,
+    row.get(4)?,
+    required_u64(row, 5)?,
     row.get(6)?,
     row.get(7)?,
     row.get(8)?,
@@ -104,7 +110,8 @@ fn map_row<T: AttrsExt>(row: &Row<'_>) -> Result<Post<T>, Error> {
     row.get(10)?,
     row.get(11)?,
     row.get(12)?,
-    attrs(row, 13)?,
+    row.get(13)?,
+    attrs(row, 14)?,
   ))
 }
 
@@ -143,6 +150,7 @@ mod tests {
   fn post(body: &str) -> Post {
     Post::new(
       0,
+      crate::BoardType::Giko,
       1,
       1,
       -1,
@@ -167,6 +175,7 @@ mod tests {
     let inserted = upsert(&conn, vec![post("hello")]).unwrap();
     assert_eq!(inserted.len(), 1);
     assert_eq!(inserted[0].board_set_id(), 1);
+    assert_eq!(inserted[0].board_type(), crate::BoardType::Giko);
     assert_eq!(inserted[0].board_id(), 1);
     assert_eq!(inserted[0].thread_id(), 1);
     assert!(inserted[0].id() > 0);
@@ -175,6 +184,7 @@ mod tests {
     assert_eq!(inserted[0].created_at(), Some(1_500_000));
     let edited = Post::<Empty>::new(
       0,
+      crate::BoardType::Giko,
       1,
       1,
       -1,
@@ -196,6 +206,7 @@ mod tests {
 
     let deleted = Post::<Empty>::new(
       0,
+      crate::BoardType::Giko,
       1,
       1,
       -1,
@@ -232,6 +243,7 @@ mod tests {
 
     let third = Post::<Empty>::new(
       0,
+      crate::BoardType::Giko,
       1,
       1,
       -1,
@@ -248,6 +260,7 @@ mod tests {
     );
     let first = Post::new(
       0,
+      crate::BoardType::Giko,
       1,
       1,
       -1,
@@ -264,6 +277,7 @@ mod tests {
     );
     let second = Post::new(
       0,
+      crate::BoardType::Giko,
       1,
       1,
       -1,
@@ -280,6 +294,7 @@ mod tests {
     );
     let other = Post::new(
       0,
+      crate::BoardType::Giko,
       1,
       2,
       -1,
@@ -304,7 +319,7 @@ mod tests {
             .eq(1)
             .and(QueryExpr::field(PostField::ThreadId).eq(thread_id)),
         ),
-        Some(&[QueryOrder::asc(PostField::Position)]),
+        Some(&[QueryOrder::field(PostField::Position)]),
       )
       .unwrap()
     };
@@ -331,7 +346,7 @@ mod tests {
     let matched = query::<Empty>(
       &conn,
       Some(&QueryExpr::field(crate::PostField::ThreadId).eq(1)),
-      Some(&[crate::QueryOrder::asc(crate::PostField::Position)]),
+      Some(&[crate::QueryOrder::field(crate::PostField::Position)]),
     )
     .unwrap();
     assert_eq!(matched.len(), 1);

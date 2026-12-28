@@ -208,3 +208,47 @@ impl<T: AttrsExt> BoardSet<T> {
     crate::import::apply(bcx.connection(), self, &imported)
   }
 }
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::Blob;
+  use crate::test_support::context;
+
+  #[test]
+  fn board_set_can_be_created_read_updated_and_deleted() {
+    let bcx = context("");
+    let created =
+      BoardSet::<Blob>::create(&bcx, 0, BoardType::Giko, None, "set".into(), None).unwrap();
+    assert!(created.id() > 0);
+    assert_eq!(
+      BoardSet::<Blob>::get(&bcx, created.id())
+        .unwrap()
+        .unwrap()
+        .title(),
+      "set"
+    );
+
+    let renamed = created.rename(&bcx, "renamed".into()).unwrap();
+    assert_eq!(renamed.title(), "renamed");
+
+    let blob = Blob::new(br#"{"note":1}"#.to_vec());
+    let updated = BoardSet::set_attrs(&bcx, renamed.id(), Some(blob.clone()))
+      .unwrap()
+      .unwrap();
+    assert_eq!(updated.attrs(), Some(&blob));
+
+    let listed = BoardSet::<Blob>::query(
+      &bcx,
+      Some(&QueryExpr::field(BoardSetField::Title).eq("renamed")),
+      None,
+    )
+    .unwrap();
+    assert_eq!(listed.len(), 1);
+
+    renamed.purge(&bcx).unwrap();
+    let deleted = renamed.delete(&bcx).unwrap();
+    assert_eq!(deleted.id(), renamed.id());
+    assert!(BoardSet::<Blob>::get(&bcx, renamed.id()).unwrap().is_none());
+  }
+}

@@ -9,15 +9,15 @@ use gpui_kit::{
 
 use crate::actions;
 
-pub(crate) struct Picture {
+pub(crate) struct ImageViewer {
   url: SharedString,
   path: PathBuf,
   image_cache: Entity<RetainAllImageCache>,
   focus: FocusHandle,
 }
 
-impl Picture {
-  const ID: &'static str = "picture";
+impl ImageViewer {
+  const ID: &'static str = "image_viewer";
 
   pub(crate) fn open(url: String, path: PathBuf, app: &mut App) {
     let mut opts = TitleBar::window_options();
@@ -43,7 +43,7 @@ impl Picture {
   }
 }
 
-impl Render for Picture {
+impl Render for ImageViewer {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
     v_flex()
       .id(Self::ID)

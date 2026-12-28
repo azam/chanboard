@@ -239,12 +239,13 @@ posts-count =
     }
 posts-open_link = Open in browser
 posts-copy_link = Copy link
+posts-copy_title = Copy title
 posts-schedule = Update { -post(capitalization: "lowercase") } on a schedule
 # Shown when a thread has no title.
 posts-untitled = (Untitled)
 
 ## Link detection
-link_detection = Links in text
+link_detection = Link detection
 # The examples show what each mode recognizes.
 link_detection-strict = Strict (http://)
 link_detection-lenient = Lenient (ttp://)

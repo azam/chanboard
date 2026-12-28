@@ -44,6 +44,7 @@ where
   T: AttrsExt,
 {
   board_set_id: i64,
+  board_type: BoardType,
   id: i64,
   position: u64,
   title: Option<String>,
@@ -53,6 +54,7 @@ where
 impl<T: AttrsExt> Category<T> {
   pub(crate) fn new(
     board_set_id: i64,
+    board_type: BoardType,
     id: i64,
     position: u64,
     title: Option<String>,
@@ -60,6 +62,7 @@ impl<T: AttrsExt> Category<T> {
   ) -> Self {
     Self {
       board_set_id,
+      board_type,
       id,
       position,
       title,
@@ -70,6 +73,11 @@ impl<T: AttrsExt> Category<T> {
   /// Board set the row belongs to.
   pub fn board_set_id(&self) -> i64 {
     self.board_set_id
+  }
+
+  /// Board software family of the board set.
+  pub fn board_type(&self) -> BoardType {
+    self.board_type
   }
 
   /// Id of the row in the database.
@@ -106,7 +114,15 @@ impl<T: AttrsExt> Category<T> {
   {
     crate::store::category::create(
       bcx.connection(),
-      &Self::new(board_set_id, UNSET_ID, position, title, attrs),
+      &Self::new(
+        board_set_id,
+        crate::store::board_set::board_type(bcx.connection(), board_set_id)?
+          .ok_or(Error::BoardSetNotFound)?,
+        UNSET_ID,
+        position,
+        title,
+        attrs,
+      ),
     )
   }
 
@@ -155,5 +171,52 @@ impl<T: AttrsExt> Category<T> {
     C: Fetcher,
   {
     crate::store::category::delete(bcx.connection(), self.id())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::Blob;
+  use crate::test_support::context;
+
+  #[test]
+  fn category_can_be_created_read_updated_and_deleted() {
+    let bcx = context(
+      "INSERT INTO board_sets (id, position, board_type, title) VALUES (1, 0, 'giko', 'set');",
+    );
+    let created = Category::<Blob>::create(&bcx, 1, 0, Some("News".into()), None).unwrap();
+    assert!(created.id() > 0);
+    assert_eq!(created.board_type(), BoardType::Giko);
+    assert_eq!(
+      Category::<Blob>::get(&bcx, created.id())
+        .unwrap()
+        .unwrap()
+        .title(),
+      Some("News")
+    );
+
+    let blob = Blob::new(br#"{"is_expanded":true}"#.to_vec());
+    let updated = Category::set_attrs(&bcx, created.id(), Some(blob.clone()))
+      .unwrap()
+      .unwrap();
+    assert_eq!(updated.attrs(), Some(&blob));
+    assert!(
+      Category::<Blob>::set_attrs(&bcx, 99, None)
+        .unwrap()
+        .is_none()
+    );
+
+    let listed = Category::<Blob>::query(
+      &bcx,
+      Some(&QueryExpr::field(CategoryField::Title).eq("News")),
+      Some(&[QueryOrder::field(CategoryField::Position)]),
+    )
+    .unwrap();
+    assert_eq!(listed.len(), 1);
+
+    let deleted = created.delete(&bcx).unwrap();
+    assert_eq!(deleted.id(), created.id());
+    assert!(Category::<Blob>::get(&bcx, created.id()).unwrap().is_none());
   }
 }

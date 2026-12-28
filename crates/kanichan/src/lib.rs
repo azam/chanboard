@@ -99,7 +99,7 @@
 //! # Custom attributes
 //!
 //! Attributes are stored as bytes in the `attrs` column. A `serde` type stored as JSON can be
-//! filtered and sorted with [`AttrsExpr`] and [`QueryOrder::attrs`].
+//! filtered with [`AttrsExpr`] and sorted with [`QueryOrder::attrs`].
 //!
 //! ```no_run
 //! use kanichan::{
@@ -166,8 +166,16 @@
 //! let threads = Thread::<BoardAttrs>::query(
 //!   &bcx,
 //!   Some(&QueryExpr::field(kanichan::ThreadField::BoardSetId).eq(1)),
-//!   Some(&[QueryOrder::desc(kanichan::ThreadField::Velocity)]),
+//!   Some(&[QueryOrder::field(kanichan::ThreadField::Velocity).desc()]),
 //! )?;
+//!
+//! // Nested attrs: boards whose `meta.rank` is at least 2, highest rank first.
+//! let ranked = Board::<BoardAttrs>::query(
+//!   &bcx,
+//!   Some(&QueryExpr::attrs(AttrsExpr::key("meta")?.key("rank")?.ge(2))),
+//!   Some(&[QueryOrder::attrs(AttrsExpr::key("meta")?.key("rank")?).desc()]),
+//! )?;
+//! # let _ = ranked;
 //! # Ok(())
 //! # }
 //! ```
@@ -197,7 +205,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 
-pub use crate::attrs::{AttrsExt, Blob, Empty, JsonValue};
+pub use crate::attrs::{AttrsExt, Blob, Empty, JsonAttrsExt, JsonValue};
 pub use crate::attrs_expr::{AttrsArrayLength, AttrsExpr, AttrsJsonType, AttrsPath, AttrsValue};
 pub use crate::board::{Board, BoardField, BoardTable};
 pub use crate::board_set::{BoardSet, BoardSetField, BoardSetTable};
@@ -338,6 +346,42 @@ impl<T: AttrsExt> From<&Board<T>> for BoardId {
   }
 }
 
+impl<T: AttrsExt> From<Thread<T>> for BoardId {
+  fn from(value: Thread<T>) -> Self {
+    Self {
+      board_set_id: value.board_set_id(),
+      id: value.board_id(),
+    }
+  }
+}
+
+impl<T: AttrsExt> From<&Thread<T>> for BoardId {
+  fn from(value: &Thread<T>) -> Self {
+    Self {
+      board_set_id: value.board_set_id(),
+      id: value.board_id(),
+    }
+  }
+}
+
+impl From<ThreadId> for BoardId {
+  fn from(value: ThreadId) -> Self {
+    Self {
+      board_set_id: value.board_set_id(),
+      id: value.board_id(),
+    }
+  }
+}
+
+impl From<&ThreadId> for BoardId {
+  fn from(value: &ThreadId) -> Self {
+    Self {
+      board_set_id: value.board_set_id(),
+      id: value.board_id(),
+    }
+  }
+}
+
 impl Display for BoardId {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     f.write_fmt(format_args!("{}:{}", self.board_set_id(), self.id()))
@@ -413,15 +457,97 @@ impl Display for ThreadId {
   }
 }
 
+#[derive(
+  Debug, Clone, PartialOrd, Ord, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+/// Identifies a thread by its board set, board and id.
+pub struct PostId {
+  board_set_id: i64,
+  board_id: i64,
+  thread_id: i64,
+  id: i64,
+}
+
+impl PostId {
+  /// Board set database ID of the item belongs to.
+  pub fn board_set_id(&self) -> i64 {
+    self.board_set_id
+  }
+
+  /// Board database ID of the item belongs to.
+  pub fn board_id(&self) -> i64 {
+    self.board_id
+  }
+
+  /// Thread database ID of the item belongs to.
+  pub fn thread_id(&self) -> i64 {
+    self.thread_id
+  }
+
+  /// Database ID of the item.
+  pub fn id(&self) -> i64 {
+    self.id
+  }
+}
+
+impl From<(i64, i64, i64, i64)> for PostId {
+  fn from(value: (i64, i64, i64, i64)) -> Self {
+    Self {
+      board_set_id: value.0,
+      board_id: value.1,
+      thread_id: value.2,
+      id: value.3,
+    }
+  }
+}
+
+impl<T: AttrsExt> From<Post<T>> for PostId {
+  fn from(value: Post<T>) -> Self {
+    Self {
+      board_set_id: value.board_set_id(),
+      board_id: value.board_id(),
+      thread_id: value.thread_id(),
+      id: value.id(),
+    }
+  }
+}
+
+impl<T: AttrsExt> From<&Post<T>> for PostId {
+  fn from(value: &Post<T>) -> Self {
+    Self {
+      board_set_id: value.board_set_id(),
+      board_id: value.board_id(),
+      thread_id: value.thread_id(),
+      id: value.id(),
+    }
+  }
+}
+
+impl Display for PostId {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_fmt(format_args!(
+      "{}:{}:{}:{}",
+      self.board_set_id(),
+      self.board_id(),
+      self.thread_id(),
+      self.id()
+    ))
+  }
+}
+
 // Common types
 
 #[derive(Debug, thiserror::Error)]
 /// Errors returned by kanichan.
 pub enum Error {
+  /// The fetcher could not complete the request.
   #[error("Fetch error: {0}")]
   Fetch(String),
+  /// SQLite rejected a statement or could not open the database.
   #[error("Store error: {0}")]
   Store(#[from] rusqlite::Error),
+  /// A stored value could not be read as the expected type.
   #[error("Store conversion error: {0}")]
   StoreFromSql(#[from] rusqlite::types::FromSqlError),
   #[error("board not found")]
@@ -448,19 +574,25 @@ pub enum Error {
   #[error("Invalid url")]
   /// `InvalidUrl`.
   InvalidUrl,
+  /// A URL could not be parsed.
   #[error("URL parse error")]
   UrlParse(#[from] url::ParseError),
+  /// A file or the request body could not be read or written.
   #[error("IO error: {0}")]
   Io(#[from] std::io::Error),
+  /// An integer did not fit the type it was converted to.
   #[error("Integer conversion error: {0}")]
   TryFromInt(#[from] std::num::TryFromIntError),
+  /// The system clock is before the Unix epoch.
   #[error("System time error")]
   SystemTime(#[from] std::time::SystemTimeError),
+  /// Attributes could not be read from or written to the `attrs` column.
   #[error("Attributes error: {0}")]
   Attrs(Box<dyn std::error::Error + Send + Sync>),
   #[error("Invalid attrs path")]
   /// `InvalidAttrsPath`.
   InvalidAttrsPath,
+  /// An error that has no more specific variant.
   #[error("Unknown error {0}")]
   Unknown(String),
 }

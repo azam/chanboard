@@ -1,6 +1,15 @@
 use std::time::Duration;
 
-use kanichan::{AttrsExt, Empty, Error};
+use kanichan::{Empty, JsonAttrsExt};
+
+/// Wait between two jobs of a board set without an interval of its own.
+pub(crate) const DEFAULT_UPDATE_INTERVAL: Duration = Duration::from_secs(15);
+pub(crate) const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(1);
+pub(crate) const MAX_UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+// TODO: replace with type alias impl trait when stable
+// https://github.com/rust-lang/rust/issues/63063
+// https://doc.rust-lang.org/beta/unstable-book/language-features/type-alias-impl-trait.html
 
 pub(crate) type Board = kanichan::Board<BoardAttrs>;
 pub(crate) type BoardSet = kanichan::BoardSet<BoardSetAttrs>;
@@ -8,11 +17,6 @@ pub(crate) type Category = kanichan::Category<CategoryAttrs>;
 pub(crate) type CategoryBoard = kanichan::CategoryBoard<Empty>;
 pub(crate) type Post = kanichan::Post<PostAttrs>;
 pub(crate) type Thread = kanichan::Thread<ThreadAttrs>;
-
-/// Wait between two jobs of a board set without an interval of its own.
-pub(crate) const DEFAULT_UPDATE_INTERVAL: Duration = Duration::from_secs(15);
-pub(crate) const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(1);
-pub(crate) const MAX_UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Attributes stored on a board set.
 #[derive(
@@ -47,6 +51,8 @@ pub(crate) struct ThreadAttrs {
   pub(crate) is_starred: Option<bool>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) is_scheduled: Option<bool>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub(crate) posts_tab_position: Option<u64>,
 }
 
 /// Attributes stored on a post.
@@ -69,54 +75,15 @@ pub(crate) struct CategoryAttrs {
   pub(crate) is_expanded: Option<bool>,
 }
 
-impl AttrsExt for BoardSetAttrs {
-  fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-    from_json(bytes)
-  }
+impl JsonAttrsExt for BoardSetAttrs {}
+impl JsonAttrsExt for BoardAttrs {}
+impl JsonAttrsExt for ThreadAttrs {}
+impl JsonAttrsExt for PostAttrs {}
+impl JsonAttrsExt for CategoryAttrs {}
 
-  fn to_bytes(&self) -> Result<Option<Vec<u8>>, Error> {
-    to_json(self)
-  }
-}
-
-impl AttrsExt for BoardAttrs {
-  fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-    from_json(bytes)
-  }
-
-  fn to_bytes(&self) -> Result<Option<Vec<u8>>, Error> {
-    to_json(self)
-  }
-}
-
-impl AttrsExt for ThreadAttrs {
-  fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-    from_json(bytes)
-  }
-
-  fn to_bytes(&self) -> Result<Option<Vec<u8>>, Error> {
-    to_json(self)
-  }
-}
-
-impl AttrsExt for PostAttrs {
-  fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-    from_json(bytes)
-  }
-
-  fn to_bytes(&self) -> Result<Option<Vec<u8>>, Error> {
-    to_json(self)
-  }
-}
-
-impl AttrsExt for CategoryAttrs {
-  fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
-    from_json(bytes)
-  }
-
-  fn to_bytes(&self) -> Result<Option<Vec<u8>>, Error> {
-    to_json(self)
-  }
+/// The tab position of the thread.
+pub(crate) fn thread_posts_tab_position(thread: &Thread) -> Option<u64> {
+  thread.attrs().and_then(|attrs| attrs.posts_tab_position)
 }
 
 /// Wait between two jobs of `board_set`, kept within the allowed range.
@@ -147,18 +114,10 @@ pub(crate) fn thread_scheduled(thread: &Thread) -> bool {
       .unwrap_or(false)
 }
 
-fn from_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
-  serde_json::from_slice(bytes).map_err(|err| Error::Attrs(Box::new(err)))
-}
-
-fn to_json<T: serde::Serialize>(value: &T) -> Result<Option<Vec<u8>>, Error> {
-  serde_json::to_vec(value)
-    .map(Some)
-    .map_err(|err| Error::Attrs(Box::new(err)))
-}
-
 #[cfg(test)]
 mod tests {
+  use kanichan::AttrsExt;
+
   use super::*;
 
   #[test]
@@ -181,6 +140,7 @@ mod tests {
     let thread = ThreadAttrs {
       is_starred: None,
       is_scheduled: Some(true),
+      posts_tab_position: None,
     };
     let thread_bytes = thread.to_bytes().unwrap().unwrap();
     assert_eq!(ThreadAttrs::from_bytes(&thread_bytes).unwrap(), thread);

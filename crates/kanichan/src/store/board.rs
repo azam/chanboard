@@ -8,7 +8,9 @@ pub(crate) fn create<T: AttrsExt>(conn: &Connection, value: &Board<T>) -> Result
     .query_one(
       "INSERT INTO boards (board_set_id, key, title, server, fetched_at, is_deleted, attrs)
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-        RETURNING board_set_id, id, key, title, server, fetched_at, is_deleted, attrs",
+        RETURNING board_set_id, (
+          SELECT board_type FROM board_sets WHERE board_sets.id = boards.board_set_id
+        ), id, key, title, server, fetched_at, is_deleted, attrs",
       params![
         value.board_set_id(),
         value.key(),
@@ -36,7 +38,9 @@ pub(crate) fn update_imported<T: AttrsExt>(
     .query_one(
       "UPDATE boards SET title = ?3, server = ?4, is_deleted = ?5
         WHERE board_set_id = ?1 AND id = ?2
-        RETURNING board_set_id, id, key, title, server, fetched_at, is_deleted, attrs",
+        RETURNING board_set_id, (
+          SELECT board_type FROM board_sets WHERE board_sets.id = boards.board_set_id
+        ), id, key, title, server, fetched_at, is_deleted, attrs",
       params![board_set_id, board_id, title, server, is_deleted],
       try_map_row,
     )
@@ -61,10 +65,12 @@ pub(crate) fn all_in_board_set<T: AttrsExt>(
 ) -> Result<Vec<Board<T>>, Error> {
   conn
     .prepare(
-      "SELECT board_set_id, id, key, title, server, fetched_at, is_deleted, attrs
+      "SELECT boards.board_set_id, board_sets.board_type, boards.id, boards.key, boards.title,
+          boards.server, boards.fetched_at, boards.is_deleted, boards.attrs
         FROM boards
-        WHERE board_set_id = ?1
-        ORDER BY id",
+        JOIN board_sets ON board_sets.id = boards.board_set_id
+        WHERE boards.board_set_id = ?1
+        ORDER BY boards.id",
     )?
     .query_and_then(params![board_set_id], map_row)?
     .collect()
@@ -77,8 +83,10 @@ pub(crate) fn query<T: AttrsExt>(
 ) -> Result<Vec<Board<T>>, Error> {
   let (where_sql, order_sql, params) = query_clauses(expr, order);
   let sql = format!(
-    "SELECT board_set_id, id, key, title, server, fetched_at, is_deleted, attrs
-      FROM boards{where_sql}{order_sql}"
+    "SELECT boards.board_set_id, board_sets.board_type, boards.id, boards.key, boards.title,
+      boards.server, boards.fetched_at, boards.is_deleted, boards.attrs
+      FROM boards
+      JOIN board_sets ON board_sets.id = boards.board_set_id{where_sql}{order_sql}"
   );
   conn
     .prepare(&sql)?
@@ -92,17 +100,19 @@ pub(crate) fn all_in_category<T: AttrsExt>(
   category_id: i64,
 ) -> Result<Vec<Board<T>>, Error> {
   conn
-      .prepare(
-        "SELECT boards.board_set_id, boards.id, boards.key, boards.title, boards.server, boards.fetched_at, boards.is_deleted, boards.attrs
+    .prepare(
+      "SELECT boards.board_set_id, board_sets.board_type, boards.id, boards.key, boards.title,
+          boards.server, boards.fetched_at, boards.is_deleted, boards.attrs
         FROM boards
+        JOIN board_sets ON board_sets.id = boards.board_set_id
         JOIN category_boards
           ON category_boards.board_id = boards.id
           AND category_boards.category_id = ?2
         WHERE boards.board_set_id = ?1
         ORDER BY category_boards.position",
-      )?
-      .query_and_then(params![board_set_id, category_id], map_row)?
-      .collect()
+    )?
+    .query_and_then(params![board_set_id, category_id], map_row)?
+    .collect()
 }
 
 pub(crate) fn all_uncategorized<T: AttrsExt>(
@@ -110,17 +120,19 @@ pub(crate) fn all_uncategorized<T: AttrsExt>(
   board_set_id: i64,
 ) -> Result<Vec<Board<T>>, Error> {
   conn
-      .prepare(
-        "SELECT boards.board_set_id, boards.id, boards.key, boards.title, boards.server, boards.fetched_at, boards.is_deleted, boards.attrs
+    .prepare(
+      "SELECT boards.board_set_id, board_sets.board_type, boards.id, boards.key, boards.title,
+          boards.server, boards.fetched_at, boards.is_deleted, boards.attrs
         FROM boards
+        JOIN board_sets ON board_sets.id = boards.board_set_id
         WHERE boards.board_set_id = ?1
           AND NOT EXISTS (
             SELECT 1 FROM category_boards WHERE category_boards.board_id = boards.id
           )
         ORDER BY boards.title",
-      )?
-      .query_and_then(params![board_set_id], map_row)?
-      .collect()
+    )?
+    .query_and_then(params![board_set_id], map_row)?
+    .collect()
 }
 
 pub(crate) fn set_attrs<T: AttrsExt>(
@@ -133,7 +145,9 @@ pub(crate) fn set_attrs<T: AttrsExt>(
     .prepare(
       "UPDATE boards SET attrs = ?3
         WHERE board_set_id = ?1 AND id = ?2
-        RETURNING board_set_id, id, key, title, server, fetched_at, is_deleted, attrs",
+        RETURNING board_set_id, (
+          SELECT board_type FROM board_sets WHERE board_sets.id = boards.board_set_id
+        ), id, key, title, server, fetched_at, is_deleted, attrs",
     )?
     .query_one(
       params![board_set_id, board_id, attrs_to_blob(attrs_value)?],
@@ -150,9 +164,11 @@ pub(crate) fn get<T: AttrsExt>(
 ) -> Result<Option<Board<T>>, Error> {
   conn
     .prepare(
-      "SELECT board_set_id, id, key, title, server, fetched_at, is_deleted, attrs
+      "SELECT boards.board_set_id, board_sets.board_type, boards.id, boards.key, boards.title,
+          boards.server, boards.fetched_at, boards.is_deleted, boards.attrs
         FROM boards
-        WHERE board_set_id = ?1 AND id = ?2",
+        JOIN board_sets ON board_sets.id = boards.board_set_id
+        WHERE boards.board_set_id = ?1 AND boards.id = ?2",
     )?
     .query_one(params![board_set_id, board_id], try_map_row)
     .optional()
@@ -168,7 +184,8 @@ fn try_map_row<T: AttrsExt>(row: &Row<'_>) -> rusqlite::Result<Board<T>> {
     row.get(4)?,
     row.get(5)?,
     row.get(6)?,
-    attrs(row, 7)?,
+    row.get(7)?,
+    attrs(row, 8)?,
   ))
 }
 
@@ -181,7 +198,8 @@ fn map_row<T: AttrsExt>(row: &Row<'_>) -> Result<Board<T>, Error> {
     row.get(4)?,
     row.get(5)?,
     row.get(6)?,
-    attrs(row, 7)?,
+    row.get(7)?,
+    attrs(row, 8)?,
   ))
 }
 
@@ -191,7 +209,7 @@ mod tests {
 
   use super::super::init;
   use super::*;
-  use crate::{AttrsExpr, BoardField, BoardTable, Empty, QueryExpr, QueryOrder, SortDirection};
+  use crate::{AttrsExpr, BoardField, BoardTable, Empty, QueryExpr, QueryOrder};
 
   fn connection() -> Connection {
     let dir = tempfile::tempdir().expect("Failed creating temporary directory");
@@ -217,6 +235,7 @@ mod tests {
     let boards = all_uncategorized::<Empty>(&conn, 1).unwrap();
     assert_eq!(boards.len(), 1);
     assert!(boards[0].is_deleted());
+    assert_eq!(boards[0].board_type(), crate::BoardType::Giko);
   }
 
   #[test]
@@ -281,8 +300,8 @@ mod tests {
       &conn,
       Some(&QueryExpr::field(BoardField::BoardSetId).eq(1)),
       Some(&[
-        QueryOrder::new(BoardField::Title, SortDirection::Desc),
-        QueryOrder::asc(BoardField::Key),
+        QueryOrder::field(BoardField::Title).desc(),
+        QueryOrder::field(BoardField::Key),
       ]),
     )
     .unwrap();

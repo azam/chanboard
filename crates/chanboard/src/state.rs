@@ -37,6 +37,8 @@ pub(crate) struct State {
   pub(crate) selected_thread: Option<ThreadId>,
   #[serde(default)]
   pub(crate) posts_item_position: usize,
+  #[serde(default)]
+  pub(crate) posts_tab_position: usize,
 }
 
 impl State {
@@ -113,6 +115,7 @@ impl Default for State {
       selected_board: None,
       selected_thread: None,
       posts_item_position: 0,
+      posts_tab_position: 0,
     }
   }
 }

@@ -51,7 +51,7 @@ impl Job {
       Job::UpdateThreads(board_id) => {
         let board = Board::get(&bcx, board_id.board_set_id(), board_id.id())?
           .ok_or(kanichan::Error::BoardNotFound)?;
-        println!("Jobs::run update_threads: {:?}", &board);
+        println!("Jobs::run update_threads: {:?}", board);
         let threads = board.update_threads::<ThreadAttrs, _, _>(&bcx).await?;
         if threads.is_none() {
           return Ok(());
@@ -67,7 +67,7 @@ impl Job {
           thread_id.id(),
         )?
         .ok_or(kanichan::Error::ThreadNotFound)?;
-        println!("Jobs::run update_posts: {:?}", &thread);
+        println!("Jobs::run update_posts: {:?}", thread);
         let posts = thread
           .update_posts::<BoardAttrs, PostAttrs, _, _>(&bcx)
           .await?;

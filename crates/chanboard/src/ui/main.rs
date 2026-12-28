@@ -11,7 +11,7 @@ use crate::theme::Axis;
 use crate::ui::about::About;
 use crate::ui::boards::BoardsTree;
 use crate::ui::menu::MenuBar;
-use crate::ui::posts::Posts;
+use crate::ui::posts_tabs;
 use crate::ui::scheduled_threads::ScheduledThreads;
 use crate::ui::settings::Settings;
 use crate::ui::threads::ThreadsTable;
@@ -22,7 +22,8 @@ pub(crate) struct Main {
   menu_bar: Entity<MenuBar>,
   boards_tree: Entity<BoardsTree>,
   threads_table: Entity<ThreadsTable>,
-  posts: Entity<Posts>,
+  // posts: Entity<Posts>,
+  posts_tabs: Entity<posts_tabs::PostsTabs>,
   _window_bounds_observer: Subscription,
   _config_listener: Subscription,
 }
@@ -35,7 +36,8 @@ impl Main {
     let menu_bar = MenuBar::new(session.clone(), window, cx);
     let boards_tree = BoardsTree::new(session.clone(), cx);
     let threads_table = ThreadsTable::new(session.clone(), window, cx);
-    let posts = Posts::new(session.clone(), cx);
+    // let posts = Posts::new(session.clone(), cx);
+    let posts_tabs = posts_tabs::PostsTabs::new(session.clone(), window, cx);
     let session_clone = session.clone();
     let _window_bounds_observer =
       cx.observe_window_bounds(window, move |_main, window, cx_main| {
@@ -57,7 +59,8 @@ impl Main {
       menu_bar,
       boards_tree,
       threads_table,
-      posts,
+      // posts,
+      posts_tabs,
       _window_bounds_observer,
       _config_listener,
     }
@@ -86,18 +89,17 @@ impl Render for Main {
         .size_full()
         .min_h_0()
         .min_w_40()
-        .child(self.posts.clone()),
+        .child(self.posts_tabs.clone()),
     )
     .on_resize({
       let this = cx.entity();
       move |state, _, cx| {
         this.update(cx, |this, cx| {
-          let size = state
+          let size = *state
             .read(cx)
             .sizes()
             .get(0)
-            .expect("failed getting threads panel size")
-            .clone();
+            .expect("failed getting threads panel size");
           this.session.update(cx, |session, cx| {
             session.update_state(cx, |state| {
               state.main_threads_size = size;
@@ -124,12 +126,11 @@ impl Render for Main {
               let this = cx.entity();
               move |state, _, cx| {
                 this.update(cx, |this, cx| {
-                  let size = state
+                  let size = *state
                     .read(cx)
                     .sizes()
                     .get(0)
-                    .expect("failed getting boards panel size")
-                    .clone();
+                    .expect("failed getting boards panel size");
                   this.session.update(cx, |session, cx| {
                     session.update_state(cx, |state| {
                       state.main_boards_size = size;

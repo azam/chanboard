@@ -34,30 +34,33 @@ enum OrderKey<Table: QueryTable> {
 }
 
 impl<Table: QueryTable> QueryOrder<Table> {
-  /// Orders by `field` in `direction`.
-  pub fn new(field: Table::Field, direction: SortDirection) -> Self {
+  /// Orders by `field`, smallest first.
+  pub fn field(field: Table::Field) -> Self {
     Self {
       key: OrderKey::Field(field),
-      direction,
+      direction: SortDirection::Asc,
     }
   }
 
-  /// Orders by `field`, smallest first.
-  pub fn asc(field: Table::Field) -> Self {
-    Self::new(field, SortDirection::Asc)
-  }
-
-  /// Orders by `field`, largest first.
-  pub fn desc(field: Table::Field) -> Self {
-    Self::new(field, SortDirection::Desc)
-  }
-
-  /// Orders by the value at `path` in this table's `attrs` column. A missing value is NULL.
-  pub fn attrs(path: AttrsPath, direction: SortDirection) -> Self {
+  /// Orders by the value at `path` in this table's `attrs` column, smallest first. A missing value
+  /// is NULL.
+  pub fn attrs(path: AttrsPath) -> Self {
     Self {
       key: OrderKey::Attrs(path),
-      direction,
+      direction: SortDirection::Asc,
     }
+  }
+
+  /// Smallest first.
+  pub fn asc(mut self) -> Self {
+    self.direction = SortDirection::Asc;
+    self
+  }
+
+  /// Largest first.
+  pub fn desc(mut self) -> Self {
+    self.direction = SortDirection::Desc;
+    self
   }
 
   /// The sort direction.
@@ -99,6 +102,64 @@ pub(crate) fn order_by_sql<Table: QueryTable>(
 
 /// A WHERE condition for one table. Fields and `attrs` can be combined with
 /// [`QueryExpr::and`], [`QueryExpr::or`], and [`QueryExpr::negate`].
+///
+/// ```
+/// use kanichan::{
+///   AttrsExpr, Board, BoardContext, BoardField, BoardType, Empty, Error, QueryExpr, QueryOrder,
+/// };
+/// # use kanichan::{Fetcher, Method, Response};
+/// # struct NoResponse;
+/// # impl Response for NoResponse {
+/// #   fn status(&self) -> u16 { 404 }
+/// #   async fn chunk(&mut self) -> Result<Option<Vec<u8>>, Error> { Ok(None) }
+/// # }
+/// # struct NoFetcher;
+/// # impl Fetcher for NoFetcher {
+/// #   type Res = NoResponse;
+/// #   async fn fetch(
+/// #     &self, _: Method, url: &str, _: bool,
+/// #     _: Option<impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)> + Send>,
+/// #     _: Option<impl std::io::Read + Send>,
+/// #   ) -> Result<NoResponse, Error> {
+/// #     Err(Error::Fetch(url.to_string()))
+/// #   }
+/// # }
+/// # fn main() -> Result<(), Error> {
+/// let dir = tempfile::tempdir().unwrap();
+/// let bcx = BoardContext::try_new(dir.path().join("boards.db"), std::time::Duration::from_secs(1), |_| NoFetcher)?;
+/// bcx.connection().execute_batch(
+///   "INSERT INTO board_sets (id, position, board_type, title) VALUES (1, 0, 'giko', 'set');
+///    INSERT INTO boards (board_set_id, id, key, title, attrs) VALUES
+///      (1, 1, 'news', 'News', CAST('{\"is_starred\":true,\"meta\":{\"rank\":2}}' AS BLOB)),
+///      (1, 2, 'talk', 'Talk', CAST('{\"is_starred\":false,\"meta\":{\"rank\":9}}' AS BLOB));",
+/// ).unwrap();
+///
+/// // Boards whose key is `news`.
+/// let by_key = Board::<Empty>::query(
+///   &bcx,
+///   Some(&QueryExpr::field(BoardField::Key).eq("news")),
+///   None,
+/// )?;
+/// assert_eq!(by_key[0].id(), 1);
+///
+/// // Starred boards, busiest nested rank first.
+/// let starred = Board::<Empty>::query(
+///   &bcx,
+///   Some(&QueryExpr::attrs(AttrsExpr::key("is_starred")?.eq(true))),
+///   Some(&[QueryOrder::attrs(AttrsExpr::key("meta")?.key("rank")?).desc()]),
+/// )?;
+/// assert_eq!(starred.iter().map(Board::key).collect::<Vec<_>>(), ["news"]);
+///
+/// // Nested attrs: `meta.rank` of at least 9.
+/// let ranked = Board::<Empty>::query(
+///   &bcx,
+///   Some(&QueryExpr::attrs(AttrsExpr::key("meta")?.key("rank")?.ge(9))),
+///   None,
+/// )?;
+/// assert_eq!(ranked[0].key(), "talk");
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueryExpr<Table: QueryTable> {
   kind: QueryKind<Table>,

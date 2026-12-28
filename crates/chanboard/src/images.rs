@@ -8,47 +8,52 @@ use url::Url;
 use crate::error::Error;
 use crate::http::UserAgent;
 
-const PICTURES_DIR: &str = "pictures";
-const PICTURE_EXTENSIONS: [&str; 8] = ["jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "svg"];
-/// Largest picture downloaded, in bytes.
-const MAX_PICTURE_BYTES: usize = 32 * 1024 * 1024;
-/// Largest page read while looking for a picture URL, in bytes.
+const IMAGES_DIR: &str = "images";
+const IMAGE_EXTENSIONS: [&str; 8] = ["jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "svg"];
+/// Largest image downloaded, in bytes.
+const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+/// Largest page read while looking for a image URL, in bytes.
 const MAX_PAGE_BYTES: usize = 2 * 1024 * 1024;
 
-/// Whether `url` points at a picture: its path ends in a picture extension, or its host is a
-/// picture site whose links carry no extension.
-pub(crate) fn is_picture_url(url: &str) -> bool {
+/// Whether `url` points at a image: its path ends in a image extension, or its host is a
+/// image site whose links carry no extension.
+pub(crate) fn is_image_url(url: &str) -> bool {
   let Ok(url) = Url::parse(url) else {
     return false;
   };
   if !matches!(url.scheme(), "http" | "https") {
     return false;
   }
-  has_picture_extension(&url) || picture_site(&url).is_some()
+  has_image_extension(&url) || image_site(&url).is_some()
 }
 
-/// Whether the URL's path ends in a picture extension.
-fn has_picture_extension(url: &Url) -> bool {
+/// Whether the URL's path ends in a image extension.
+fn has_image_extension(url: &Url) -> bool {
   url
     .path()
     .rsplit('/')
     .next()
     .and_then(|name| name.rsplit_once('.'))
     .map(|(_, extension)| extension.to_ascii_lowercase())
-    .is_some_and(|extension| PICTURE_EXTENSIONS.contains(&extension.as_str()))
+    .is_some_and(|extension| IMAGE_EXTENSIONS.contains(&extension.as_str()))
 }
 
-/// Where the picture at `url` is cached: the data directory's `pictures`, named by the SHA-256 of
+#[inline(always)]
+pub(crate) fn image_cache_dir(data_dir: &Path) -> PathBuf {
+  data_dir.join(IMAGES_DIR)
+}
+
+/// Where the image at `url` is cached: the data directory's `images`, named by the SHA-256 of
 /// the URL.
 pub(crate) fn cache_path(data_dir: &Path, url: &str) -> PathBuf {
   let digest = Sha256::digest(url.as_bytes());
   let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-  data_dir.join(PICTURES_DIR).join(name)
+  image_cache_dir(data_dir).join(name)
 }
 
-/// The cached picture for the link `url` and the resolved URL it was downloaded from,
+/// The cached image for the link `url` and the resolved URL it was downloaded from,
 /// downloading it first when it is not cached yet.
-pub(crate) async fn cached_picture(
+pub(crate) async fn get_cached_image(
   data_dir: &Path,
   url: &str,
   client: Arc<dyn HttpClient>,
@@ -57,16 +62,16 @@ pub(crate) async fn cached_picture(
   let path = cache_path(data_dir, url);
   let url_path = path.with_extension("url");
   if path.is_file()
-    && let Ok(picture_url) = std::fs::read_to_string(&url_path)
+    && let Ok(image_url) = std::fs::read_to_string(&url_path)
   {
-    return Ok((path, picture_url));
+    return Ok((path, image_url));
   }
-  let picture_url = picture_url(client.as_ref(), url, user_agent).await?;
+  let image_url = image_url(client.as_ref(), url, user_agent).await?;
   if !path.is_file() {
-    let bytes = fetch(client.as_ref(), &picture_url, MAX_PICTURE_BYTES, user_agent).await?;
-    if !looks_like_picture(&bytes) {
+    let bytes = fetch(client.as_ref(), &image_url, MAX_IMAGE_BYTES, user_agent).await?;
+    if !looks_like_image(&bytes) {
       return Err(Error::Anyhow(anyhow::anyhow!(
-        "{picture_url} is not a picture"
+        "{image_url} is not an image"
       )));
     }
     if let Some(dir) = path.parent() {
@@ -77,34 +82,30 @@ pub(crate) async fn cached_picture(
     std::fs::write(&partial, &bytes)?;
     std::fs::rename(&partial, &path)?;
   }
-  // The resolved URL is kept beside the picture, so a cached picture still knows it.
-  std::fs::write(&url_path, &picture_url)?;
-  Ok((path, picture_url))
+  // The resolved URL is kept beside the image, so a cached image still knows it.
+  std::fs::write(&url_path, &image_url)?;
+  Ok((path, image_url))
 }
 
-/// The URL of the picture itself. Picture sites that serve a page for a link are asked for the
-/// picture the page shows.
-async fn picture_url(
-  client: &dyn HttpClient,
-  url: &str,
-  user_agent: &str,
-) -> Result<String, Error> {
+/// The URL of the image itself. Image sites that serve a page for a link are asked for the
+/// image the page shows.
+async fn image_url(client: &dyn HttpClient, url: &str, user_agent: &str) -> Result<String, Error> {
   let parsed = Url::parse(url).map_err(|err| Error::Anyhow(err.into()))?;
-  let Some(site) = picture_site(&parsed) else {
+  let Some(site) = image_site(&parsed) else {
     return Ok(url.to_string());
   };
   // `imgur.com/ID.png` redirects to the image file itself, not to a page.
-  if has_picture_extension(&parsed) {
+  if has_image_extension(&parsed) {
     return Ok(url.to_string());
   }
   // `i.imgur.com/ID` without an extension serves the imgur page, not the image.
-  if site == PictureSite::Imgur
+  if site == ImageSite::Imgur
     && parsed.host_str() == Some("i.imgur.com")
-    && has_picture_extension(&parsed)
+    && has_image_extension(&parsed)
   {
     return Ok(url.to_string());
   }
-  if site == PictureSite::Twimg {
+  if site == ImageSite::Twimg {
     return Ok(twimg_original(&parsed));
   }
   let page = fetch(client, url, MAX_PAGE_BYTES, user_agent).await?;
@@ -113,25 +114,25 @@ async fn picture_url(
     .and_then(|image| parsed.join(&image).ok())
     .filter(|image| matches!(image.scheme(), "http" | "https"))
     .map(String::from)
-    .ok_or_else(|| Error::Anyhow(anyhow::anyhow!("{url} shows no picture")))
+    .ok_or_else(|| Error::Anyhow(anyhow::anyhow!("{url} shows no image")))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum PictureSite {
+enum ImageSite {
   Imgur,
   Twimg,
 }
 
-/// Picture sites whose links point at a page rather than the picture file.
-fn picture_site(url: &Url) -> Option<PictureSite> {
+/// Image sites whose links point at a page rather than the image file.
+fn image_site(url: &Url) -> Option<ImageSite> {
   match url.host_str()? {
     "imgur.com" | "www.imgur.com" | "m.imgur.com" | "i.imgur.com" => {
       let path = url.path().trim_matches('/');
-      (!path.is_empty()).then_some(PictureSite::Imgur)
+      (!path.is_empty()).then_some(ImageSite::Imgur)
     }
     "pbs.twimg.com" => {
       let path = url.path().trim_matches('/');
-      (!path.is_empty()).then_some(PictureSite::Twimg)
+      (!path.is_empty()).then_some(ImageSite::Twimg)
     }
     _ => None,
   }
@@ -258,7 +259,7 @@ async fn fetch(
   Ok(bytes)
 }
 
-fn looks_like_picture(bytes: &[u8]) -> bool {
+fn looks_like_image(bytes: &[u8]) -> bool {
   bytes.starts_with(&[0xFF, 0xD8, 0xFF])
     || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
     || bytes.starts_with(b"GIF87a")
@@ -275,26 +276,26 @@ mod tests {
   use super::*;
 
   #[test]
-  fn pictures_are_known_by_extension_or_site() {
-    assert!(is_picture_url("https://example.com/a/b.JPG?x=1"));
-    assert!(is_picture_url("http://example.com/a.png"));
-    assert!(is_picture_url("https://imgur.com/abc123"));
-    assert!(is_picture_url("https://i.imgur.com/abc123"));
-    assert!(is_picture_url("http://i.imgur.com/PltrtVI"));
-    assert!(!has_picture_extension(
+  fn images_are_known_by_extension_or_site() {
+    assert!(is_image_url("https://example.com/a/b.JPG?x=1"));
+    assert!(is_image_url("http://example.com/a.png"));
+    assert!(is_image_url("https://imgur.com/abc123"));
+    assert!(is_image_url("https://i.imgur.com/abc123"));
+    assert!(is_image_url("http://i.imgur.com/PltrtVI"));
+    assert!(!has_image_extension(
       &Url::parse("http://i.imgur.com/PltrtVI").unwrap()
     ));
-    assert!(has_picture_extension(
+    assert!(has_image_extension(
       &Url::parse("https://i.imgur.com/PltrtVI.jpg").unwrap()
     ));
     // imgur serves `imgur.com/ID.png` as the image file, so it is downloaded as is.
-    assert!(has_picture_extension(
+    assert!(has_image_extension(
       &Url::parse("https://imgur.com/QbAJAQx.png").unwrap()
     ));
-    assert!(!is_picture_url("https://imgur.com/"));
-    assert!(!is_picture_url("https://example.com/page"));
-    assert!(!is_picture_url("https://example.com/a.jpg.html"));
-    assert!(is_picture_url(
+    assert!(!is_image_url("https://imgur.com/"));
+    assert!(!is_image_url("https://example.com/page"));
+    assert!(!is_image_url("https://example.com/a.jpg.html"));
+    assert!(is_image_url(
       "https://pbs.twimg.com/media/HZyk082boAA3bxb.jpg:orig#.jpg"
     ));
   }
@@ -319,7 +320,7 @@ mod tests {
   #[test]
   fn cache_names_are_the_sha256_of_the_url() {
     let path = cache_path(Path::new("/data"), "https://example.com/a.png");
-    assert_eq!(path.parent(), Some(Path::new("/data/pictures")));
+    assert_eq!(path.parent(), Some(Path::new("/data/images")));
     let name = path
       .file_name()
       .and_then(|name| name.to_str())
@@ -333,7 +334,7 @@ mod tests {
   }
 
   #[test]
-  fn meta_image_reads_the_page_picture() {
+  fn meta_image_reads_the_page_image() {
     let page = r#"<html><head><meta property="og:image" content="https://i.imgur.com/abc.jpg?a=1&amp;b=2"></head></html>"#;
     assert_eq!(
       meta_image(page).as_deref(),

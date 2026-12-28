@@ -123,12 +123,13 @@ posts-title = { -post }
 posts-count = { $count }{ -post }
 posts-open_link = ブラウザで開く
 posts-copy_link = リンクをコピー
+posts-copy_title = タイトルをコピー
 posts-schedule = { -post }を定期的に更新
 # スレッドにタイトルがないときに表示
 posts-untitled = (無題)
 
 ## リンク検出
-link_detection = 本文のリンク
+link_detection = リンク検出
 # 例は各モードが認識する形式
 link_detection-strict = 厳格 (http://)
 link_detection-lenient = 寛容 (ttp://)

@@ -53,6 +53,7 @@ where
   T: AttrsExt,
 {
   board_set_id: i64,
+  board_type: BoardType,
   id: i64,
   key: String,
   title: String,
@@ -65,6 +66,7 @@ where
 impl<T: AttrsExt> Board<T> {
   pub(crate) fn new(
     board_set_id: i64,
+    board_type: BoardType,
     id: i64,
     key: String,
     title: String,
@@ -75,6 +77,7 @@ impl<T: AttrsExt> Board<T> {
   ) -> Self {
     Self {
       board_set_id,
+      board_type,
       id,
       key,
       title,
@@ -88,6 +91,11 @@ impl<T: AttrsExt> Board<T> {
   /// Board set the row belongs to.
   pub fn board_set_id(&self) -> i64 {
     self.board_set_id
+  }
+
+  /// Board software family of the board set.
+  pub fn board_type(&self) -> BoardType {
+    self.board_type
   }
 
   /// Id of the row in the database.
@@ -193,8 +201,7 @@ impl<T: AttrsExt> Board<T> {
     F: Fn(&BoardType) -> C,
     C: Fetcher,
   {
-    let board_type = crate::store::board_set::board_type(bcx.connection(), self.board_set_id())?
-      .ok_or(Error::BoardSetNotFound)?;
+    let board_type = self.board_type();
     let fetcher = bcx.fetcher(&board_type);
     match board_type {
       BoardType::Giko => crate::giko::fetch_threads(&fetcher, self, &Validators::default()).await,
@@ -224,8 +231,7 @@ impl<T: AttrsExt> Board<T> {
       None
     }
     .unwrap_or_default();
-    let board_type = crate::store::board_set::board_type(bcx.connection(), self.board_set_id())?
-      .ok_or(Error::BoardSetNotFound)?;
+    let board_type = self.board_type();
     let fetcher = bcx.fetcher(&board_type);
     let fetched = match board_type {
       BoardType::Giko => crate::giko::fetch_threads(&fetcher, self, &validators).await?,
@@ -257,7 +263,7 @@ impl<T: AttrsExt> Board<T> {
 mod tests {
   use super::*;
   use crate::test_support::{FileServer, TestContext, context, ready};
-  use crate::{AttrsExpr, AttrsPath, QueryField, SortDirection};
+  use crate::{AttrsExpr, AttrsPath, QueryField};
 
   const SEED: &str = r#"
     INSERT INTO board_sets (id, position, board_type, title) VALUES
@@ -334,14 +340,14 @@ mod tests {
       (BoardField::FetchedAt, [3, 2, 1], [1, 2, 3]),
       (BoardField::IsDeleted, [1, 3, 2], [2, 1, 3]),
     ] {
-      let by_id = QueryOrder::asc(BoardField::Id);
+      let by_id = QueryOrder::field(BoardField::Id);
       assert_eq!(
-        ids(&bcx, None, &[QueryOrder::asc(field), by_id.clone()]),
+        ids(&bcx, None, &[QueryOrder::field(field), by_id.clone()]),
         asc,
         "{field:?} ascending"
       );
       assert_eq!(
-        ids(&bcx, None, &[QueryOrder::desc(field), by_id]),
+        ids(&bcx, None, &[QueryOrder::field(field).desc(), by_id]),
         desc,
         "{field:?} descending"
       );
@@ -362,7 +368,7 @@ mod tests {
       (field(BoardField::IsDeleted).eq(false), vec![1, 3]),
     ] {
       assert_eq!(
-        ids(&bcx, Some(&expr), &[QueryOrder::asc(BoardField::Id)]),
+        ids(&bcx, Some(&expr), &[QueryOrder::field(BoardField::Id)]),
         expected,
         "{expr:?}"
       );
@@ -375,9 +381,14 @@ mod tests {
     let starred = QueryExpr::attrs(attr("is_starred").eq(true));
     assert_eq!(ids(&bcx, Some(&starred), &[]), [1]);
     // Numbers compare as numbers, so 10 is above 2. A missing value sorts first.
-    let by_rank = |direction| [QueryOrder::attrs(attr("rank"), direction)];
-    assert_eq!(ids(&bcx, None, &by_rank(SortDirection::Asc)), [3, 1, 2]);
-    assert_eq!(ids(&bcx, None, &by_rank(SortDirection::Desc)), [2, 1, 3]);
+    assert_eq!(
+      ids(&bcx, None, &[QueryOrder::attrs(attr("rank"))]),
+      [3, 1, 2]
+    );
+    assert_eq!(
+      ids(&bcx, None, &[QueryOrder::attrs(attr("rank")).desc()]),
+      [2, 1, 3]
+    );
   }
 
   #[test]
@@ -388,8 +399,8 @@ mod tests {
       .and(QueryExpr::attrs(attr("rank").ge(2)))
       .or(field(BoardField::Title).eq("A"));
     let order = [
-      QueryOrder::asc(BoardField::IsDeleted),
-      QueryOrder::attrs(attr("rank"), SortDirection::Desc),
+      QueryOrder::field(BoardField::IsDeleted),
+      QueryOrder::attrs(attr("rank")).desc(),
     ];
     assert_eq!(ids(&bcx, Some(&expr), &order), [1, 3, 2]);
     assert_eq!(ids(&bcx, Some(&expr.negate()), &order), [0i64; 0]);
@@ -400,5 +411,70 @@ mod tests {
     let bcx = context(SEED);
     assert_eq!(Board::<Empty>::query(&bcx, None, None).unwrap().len(), 3);
     assert_eq!(ids(&bcx, None, &[]).len(), 3);
+  }
+
+  #[test]
+  fn query_filters_and_orders_by_nested_attrs() {
+    let bcx = context(
+      r#"
+      INSERT INTO board_sets (id, position, board_type, title) VALUES (1, 0, 'giko', 'set');
+      INSERT INTO boards (board_set_id, id, key, title, attrs) VALUES
+        (1, 1, 'news', 'News', CAST('{"meta":{"rank":2,"label":"news"},"tags":["a","b"]}' AS BLOB)),
+        (1, 2, 'talk', 'Talk', CAST('{"meta":{"rank":10,"label":"talk"},"tags":["c"]}' AS BLOB)),
+        (1, 3, 'live', 'Live', NULL);
+      "#,
+    );
+    let rank = AttrsExpr::key("meta").unwrap().key("rank").unwrap();
+    let label = AttrsExpr::path("meta.label").unwrap();
+    let first_tag = AttrsExpr::key("tags").unwrap().index(0);
+    assert_eq!(
+      ids(
+        &bcx,
+        Some(&QueryExpr::attrs(rank.clone().ge(2))),
+        &[QueryOrder::field(BoardField::Id)]
+      ),
+      [1, 2]
+    );
+    assert_eq!(
+      ids(&bcx, Some(&QueryExpr::attrs(label.eq("talk"))), &[]),
+      [2]
+    );
+    assert_eq!(
+      ids(&bcx, Some(&QueryExpr::attrs(first_tag.eq("a"))), &[]),
+      [1]
+    );
+    // A missing nested value sorts first.
+    assert_eq!(
+      ids(&bcx, None, &[QueryOrder::attrs(rank.clone())]),
+      [3, 1, 2]
+    );
+    assert_eq!(
+      ids(&bcx, None, &[QueryOrder::attrs(rank).desc()]),
+      [2, 1, 3]
+    );
+  }
+
+  #[test]
+  fn board_attrs_can_be_read_and_replaced() {
+    let bcx = context(SEED);
+    let board = Board::<crate::Blob>::get(&bcx, 1, 1).unwrap().unwrap();
+    assert_eq!(board.key(), "c");
+    let blob = crate::Blob::new(br#"{"is_starred":false}"#.to_vec());
+    let updated = Board::set_attrs(&bcx, 1, 1, Some(blob.clone()))
+      .unwrap()
+      .unwrap();
+    assert_eq!(updated.attrs(), Some(&blob));
+    assert_eq!(
+      Board::<crate::Blob>::get(&bcx, 1, 1)
+        .unwrap()
+        .unwrap()
+        .attrs(),
+      Some(&blob)
+    );
+    assert!(
+      Board::<crate::Blob>::set_attrs(&bcx, 1, 99, None)
+        .unwrap()
+        .is_none()
+    );
   }
 }
