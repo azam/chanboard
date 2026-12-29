@@ -1,7 +1,7 @@
 use gpui_kit::component::{ActiveTheme, StyledExt, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-  AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+  AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
 };
 use smallvec::SmallVec;
 
@@ -46,7 +46,13 @@ impl RenderOnce for Header {
       .bg(cx.theme().accent)
       .font_bold()
       .when(!self.left.is_empty(), |this| this.children(self.left))
-      .child(self.title.clone())
+      .child(
+        div()
+          .flex_1()
+          .min_w_0()
+          .truncate()
+          .child(self.title.clone()),
+      )
       .justify_between()
       .when(!self.right.is_empty(), |this| {
         this.child(h_flex().gap_2().children(self.right))

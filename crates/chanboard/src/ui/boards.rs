@@ -368,8 +368,7 @@ impl BoardsTree {
       "boards_tree-delete_title",
       "boards_tree-delete",
       "cancel"
-    )
-    .unwrap_or((EMPTY, EMPTY, EMPTY));
+    );
     let name = board_set.title().to_string();
     let description = session
       .read_with(cx, |session, app| {
@@ -586,8 +585,7 @@ impl Render for BoardsTree {
       "boards_tree-rename",
       "boards_tree-update_interval",
       "boards_tree-delete"
-    )
-    .expect("failed getting labels");
+    );
     let entity = cx.entity();
     let starred_board_size = self
       .session

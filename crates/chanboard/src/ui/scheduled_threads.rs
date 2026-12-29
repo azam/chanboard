@@ -93,7 +93,7 @@ impl HasWeakSession for ScheduledThreads {
 
 impl Render for ScheduledThreads {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let title = label!(self.session, cx, "scheduled_threads-title").unwrap_or(EMPTY);
+    let title = label!(self.session, cx, "scheduled_threads-title");
     v_flex()
       .id(Self::ID)
       .size_full()
@@ -211,7 +211,7 @@ impl TableDelegate for ScheduledThreadsTable {
       4 => ("remove", "scheduled_threads-remove", 24.),
       _ => panic!("invalid index"),
     };
-    let name = label!(self.session, cx, label).unwrap_or(EMPTY);
+    let name = label!(self.session, cx, label);
     Column {
       key: SharedString::new_static(key),
       name,
@@ -246,7 +246,7 @@ impl TableDelegate for ScheduledThreadsTable {
       3 => div().child(row.title.clone()).into_any_element(),
       _ => {
         let id = row.id.clone();
-        let tooltip = label!(self.session, cx, "scheduled_threads-remove").unwrap_or(EMPTY);
+        let tooltip = label!(self.session, cx, "scheduled_threads-remove");
         Button::new((Self::REMOVE_ID, row_ix))
           .ghost()
           .xsmall()

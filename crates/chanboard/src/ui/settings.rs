@@ -62,7 +62,6 @@ impl Settings {
         session
           .config()
           .lang
-          .clone()
           .as_deref()
           .map(LanguageIdentifier::from_str)
           .and_then(Result::ok)
@@ -263,8 +262,7 @@ impl Settings {
       "thumbnail_size-small",
       "thumbnail_size-medium",
       "thumbnail_size-large"
-    )
-    .expect("failed getting label");
+    );
     vec![
       (ThumbnailSize::Small, small_title),
       (ThumbnailSize::Medium, medium_title),
@@ -283,8 +281,7 @@ impl Settings {
       "link_detection-lenient",
       "link_detection-loose",
       "link_detection-none"
-    )
-    .expect("failed getting label");
+    );
     vec![
       (LinkDetection::Strict, strict_title),
       (LinkDetection::Lenient, lenient_title),
@@ -297,8 +294,7 @@ impl Settings {
     session: &WeakEntity<Session>,
     cx: &mut App,
   ) -> Vec<(ColorScheme, SharedString)> {
-    let (light_title, dark_title) =
-      label!(session, cx, "color_scheme-light", "color_scheme-dark").expect("failed getting label");
+    let (light_title, dark_title) = label!(session, cx, "color_scheme-light", "color_scheme-dark");
     vec![
       (ColorScheme::Light, light_title),
       (ColorScheme::Dark, dark_title),
@@ -339,7 +335,6 @@ impl Settings {
     app: &mut App,
   ) -> Task<Result<(AnyWindowHandle, Entity<Settings>), anyhow::Error>> {
     let parent_bounds = window.bounds();
-    println!("parent size: {}", parent_bounds.size);
     let mut opts = TitleBar::window_options();
     opts.window_decorations = Some(WindowDecorations::Client);
     opts.app_id = Some(Self::ID.to_string());
@@ -397,8 +392,7 @@ impl Settings {
       "thumbnail_size",
       "image_user_agent",
       threads_reload_interval_label
-    )
-    .expect("failed getting labels");
+    );
     h_form()
       .p_2()
       .columns(1)
@@ -479,8 +473,7 @@ impl Settings {
   }
 
   fn render_footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let (save_label, cancel_label) =
-      label!(self.session, cx, "save", "cancel").expect("failed getting labels");
+    let (save_label, cancel_label) = label!(self.session, cx, "save", "cancel");
     h_flex()
       .p_2()
       .gap_2()
@@ -564,7 +557,7 @@ impl HasWeakSession for Settings {
 
 impl Render for Settings {
   fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let title = label!(self.session, cx, "settings-title").expect("failed getting labels");
+    let title = label!(self.session, cx, "settings-title");
     v_flex()
       .id(Self::ID)
       .track_focus(&self.focus)

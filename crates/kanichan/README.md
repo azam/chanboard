@@ -1,7 +1,7 @@
 # kanichan
 
 [![Latest](https://img.shields.io/github/v/tag/azam/chanboard?filter=kanichan-v*&label=latest)](https://github.com/azam/chanboard)
-[![GitHub stars](https://img.shields.io/github/stars/azam/chanboard)](https://github.com/azam/chanboard/stargazers)
+[![GitHub stars](https://img.shields.io/github/stars/azam/chanboard)](https://github.com/azam/chanboard)
 [![crates.io](https://img.shields.io/crates/v/kanichan)](https://crates.io/crates/kanichan)
 [![docs.rs](https://img.shields.io/docsrs/kanichan)](https://docs.rs/kanichan)
 

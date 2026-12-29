@@ -268,8 +268,7 @@ impl ThreadsTable {
       "posts-copy_link",
       "refresh",
       "threads_table-schedule"
-    )
-    .unwrap_or((EMPTY, EMPTY, EMPTY, EMPTY));
+    );
     let board_url = self.board_url.clone();
     let board_id = self.board.as_ref().map(BoardId::from);
     let scheduled = self.board.as_ref().is_some_and(board_scheduled);
@@ -464,8 +463,7 @@ impl TableDelegate for ThreadsDataTable {
       .state_threads_column_width(col_ix, cx)
       .map(Pixels::from)
       .expect("column not found");
-    let title = label!(self.session, cx, format!("threads_column-{}", col.name()))
-      .expect("failed loading label");
+    let title = label!(self.session, cx, format!("threads_column-{}", col.name()));
     let sort = if col == self.state_threads_sort_by(cx) {
       match self.state_threads_sort_direction(cx) {
         SortDirection::Asc => Some(ColumnSort::Ascending),

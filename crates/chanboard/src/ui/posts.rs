@@ -82,12 +82,8 @@ impl Posts {
                 config.resolve_thumbnail_size(),
               )
             });
-            let Ok((open_link_label, copy_link_label)) =
-              label!(&this.session, cx, "posts-open_link", "posts-copy_link")
-            else {
-              eprintln!("failed loading label");
-              return;
-            };
+            let (open_link_label, copy_link_label) =
+              label!(&this.session, cx, "posts-open_link", "posts-copy_link");
             if link_detection != delegate.link_detection
               || thumbnail_size != delegate.thumbnail_size
               || open_link_label != delegate.open_link_label
@@ -169,7 +165,7 @@ impl Posts {
         .map(render_html_text)
         .map(SharedString::new)
         .unwrap_or(EMPTY),
-      None => label!(self.session, cx, "posts-title").unwrap_or(EMPTY),
+      None => label!(self.session, cx, "posts-title"),
     };
     let (open_label, copy_label, refresh_label, schedule_label) = label!(
       self.session,
@@ -178,8 +174,7 @@ impl Posts {
       "posts-copy_link",
       "refresh",
       "posts-schedule"
-    )
-    .unwrap_or((EMPTY, EMPTY, EMPTY, EMPTY));
+    );
     let thread_url = data.map(|data| data.thread_url.to_string());
     let thread_id = data.map(|data| ThreadId::from(&data.thread));
     let scheduled = data.is_some_and(|data| thread_scheduled(&data.thread));
@@ -515,6 +510,7 @@ impl PostListDelegate {
     let menu_url = image_url.clone();
     let click_url = image_url;
     let click_path = path.clone();
+    let session = self.session.clone();
     let size = px(self.thumbnail_size.pixels());
     Some(
       div()
@@ -526,8 +522,14 @@ impl PostListDelegate {
         .min_h(size)
         .max_h(size)
         .cursor_pointer()
-        .on_click(move |_, _, app| {
-          ImageViewer::open(click_url.clone(), click_path.clone(), app);
+        .on_click(move |_, window, app| {
+          ImageViewer::open(
+            session.clone(),
+            click_url.clone(),
+            click_path.clone(),
+            window,
+            app,
+          );
         })
         .child(
           img(path)
@@ -846,7 +848,14 @@ impl ListDelegate for PostListDelegate {
             this.child(self.render_post_body(ix.row, cx))
           })
           .when(!images.is_empty(), |this| {
-            this.child(h_flex().gap_2().children(images))
+            this.child(
+              h_flex()
+                .gap_2()
+                .w_full()
+                .overflow_hidden()
+                .children(images)
+                .overflow_scrollbar(),
+            )
           }),
       );
     Some(item)

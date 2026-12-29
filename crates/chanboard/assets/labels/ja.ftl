@@ -160,6 +160,11 @@ color_scheme-dark = ダーク
 axis-vertical = 縦
 axis-horizontal = 横
 
+## 画像ビューア (ui/image_viewer.rs)
+image_viewer-title = 画像ビューワ
+image_viewer-fit = 全体表示
+image_viewer-zoom = ズーム
+
 ## 定期更新中のスレッド (ui/scheduled_threads.rs)
 scheduled_threads-title = 定期更新中の{ -thread }
 scheduled_threads-board_set = { -board-set }

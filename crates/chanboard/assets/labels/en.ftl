@@ -276,6 +276,11 @@ color_scheme-dark = Dark
 axis-vertical = Vertical
 axis-horizontal = Horizontal
 
+## Image viewer (ui/image_viewer.rs)
+image_viewer-title = Image viewer
+image_viewer-fit = Fit
+image_viewer-zoom = Zoom
+
 ## Scheduled threads (ui/scheduled_threads.rs)
 scheduled_threads-title = Scheduled { -thread(capitalization: "lowercase") }s
 scheduled_threads-board_set = { -board-set }

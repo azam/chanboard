@@ -38,26 +38,93 @@ macro_rules! hex_rgba {
   }};
 }
 
-/// Fetches labels from an `Entity<Session>`.
+/// Reads labels from an `Entity<Session>` or a `WeakEntity<Session>`.
+pub(crate) trait ReadSessionLabels {
+  fn read_session_labels<C, R>(
+    &self,
+    cx: &C,
+    read: impl FnOnce(&crate::session::Session, &::gpui_kit::App) -> R,
+  ) -> Option<R>
+  where
+    C: ::gpui_kit::AppContext;
+}
+
+impl ReadSessionLabels for ::gpui_kit::Entity<crate::session::Session> {
+  fn read_session_labels<C, R>(
+    &self,
+    cx: &C,
+    read: impl FnOnce(&crate::session::Session, &::gpui_kit::App) -> R,
+  ) -> Option<R>
+  where
+    C: ::gpui_kit::AppContext,
+  {
+    Some(self.read_with(cx, read))
+  }
+}
+
+impl ReadSessionLabels for ::gpui_kit::WeakEntity<crate::session::Session> {
+  fn read_session_labels<C, R>(
+    &self,
+    cx: &C,
+    read: impl FnOnce(&crate::session::Session, &::gpui_kit::App) -> R,
+  ) -> Option<R>
+  where
+    C: ::gpui_kit::AppContext,
+  {
+    self.read_with(cx, read).ok()
+  }
+}
+
+impl<T: ReadSessionLabels + ?Sized> ReadSessionLabels for &T {
+  fn read_session_labels<C, R>(
+    &self,
+    cx: &C,
+    read: impl FnOnce(&crate::session::Session, &::gpui_kit::App) -> R,
+  ) -> Option<R>
+  where
+    C: ::gpui_kit::AppContext,
+  {
+    (**self).read_session_labels(cx, read)
+  }
+}
+
+pub(crate) fn fallback_label(id: &crate::labels::LabelId) -> ::gpui_kit::SharedString {
+  ::gpui_kit::SharedString::from(id.as_ref())
+}
+
+/// Fetches labels from an `Entity<Session>` or a `WeakEntity<Session>`.
 ///
 /// `label!(session, app)` → `()`.
 /// `label!(session, app, "a")` → `SharedString`.
 /// `label!(session, app, "a", "b")` → `(SharedString, SharedString)`.
 ///
 /// Each id is fetched with `Session::label`, in order. Bring it into scope with `use crate::label`.
-/// If session is a `WeakEntity`, then it will return `Result<SharedString, Error>` instead.
+/// A released `WeakEntity` falls back to the label ids.
 #[macro_export]
 macro_rules! label {
   ($session:expr, $app:expr $(,)?) => {{
     let _session = &$session;
     let _app = &$app;
   }};
-  ($session:expr, $app:expr, $id:expr $(,)?) => {
-    $session.read_with($app, |session, app| session.label($id, app))
-  };
-  ($session:expr, $app:expr, $($id:expr),+ $(,)?) => {
-    $session.read_with($app, |session, app| ($(session.label($id, app),)+))
-  };
+  ($session:expr, $app:expr, $id:expr $(,)?) => {{
+    let id = $crate::labels::LabelId::from($id);
+    $crate::macros::ReadSessionLabels::read_session_labels(&$session, $app, |session, app| {
+      session.label(id.clone(), app)
+    })
+    .unwrap_or_else(|| $crate::macros::fallback_label(&id))
+  }};
+  ($session:expr, $app:expr, $($id:expr),+ $(,)?) => {{
+    let ids = [$($crate::labels::LabelId::from($id)),+];
+    let labels = $crate::macros::ReadSessionLabels::read_session_labels(&$session, $app, |session, app| {
+      ids.each_ref().map(|id| session.label(id.clone(), app))
+    })
+    .unwrap_or_else(|| ids.each_ref().map($crate::macros::fallback_label));
+    let mut labels = labels.into_iter();
+    ($({
+      let _ = &$id;
+      labels.next().expect("label")
+    },)+)
+  }};
 }
 
 #[cfg(test)]
@@ -123,6 +190,16 @@ mod tests {
           )
         })
       );
+
+      let weak = session.downgrade();
+      let one_weak: ::gpui_kit::SharedString = label!(weak, app, "menu_bar-menu");
+      assert_eq!(one_weak, expected);
+      let many_weak: (
+        ::gpui_kit::SharedString,
+        ::gpui_kit::SharedString,
+        ::gpui_kit::SharedString,
+      ) = label!(&weak, app, "menu_bar-menu", "menu_bar-settings", "quit");
+      assert_eq!(many_weak, many);
     });
   }
 }

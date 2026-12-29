@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "chanboard"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "anyhow",
  "cargo_toml",

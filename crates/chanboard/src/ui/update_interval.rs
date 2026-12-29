@@ -79,7 +79,7 @@ impl UpdateInterval {
 
   fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let Ok(update_interval_ms) = parse_seconds(&self.seconds_state.read(cx).value()) else {
-      self.error = label!(self.session, cx, "update_interval-invalid").ok();
+      self.error = Some(label!(self.session, cx, "update_interval-invalid"));
       cx.notify();
       return;
     };
@@ -123,8 +123,7 @@ impl Render for UpdateInterval {
       "update_interval-seconds",
       "save",
       "cancel"
-    )
-    .unwrap_or_default();
+    );
     v_flex()
       .id(Self::ID)
       .size_full()

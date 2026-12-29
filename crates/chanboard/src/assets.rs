@@ -20,6 +20,7 @@ icon_assets!(
     MessagesSquare,
     MessageSquare,
     RotateCwFadingClock,
+    Scan,
     Timer,
     TimerOff
   ]

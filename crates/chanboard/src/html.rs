@@ -274,11 +274,24 @@ pub(crate) fn mark_web_links(
   match detection {
     LinkDetection::None => {}
     // Picture links often drop the scheme, as in `i.imgur.com/ID`, so they are links in every
-    // mode but `None`.
-    LinkDetection::Strict | LinkDetection::Lenient => {
+    // mode but `None`. Protocol-relative picture links are included here too.
+    LinkDetection::Strict => {
       let taken: SmallVec<[Range<usize>; 4]> =
         links.iter().map(|(range, _)| range.clone()).collect();
       links.extend(protocol_relative_links(text, &taken).filter(|(_, url)| is_image_url(url)));
+      let taken: SmallVec<[Range<usize>; 4]> =
+        links.iter().map(|(range, _)| range.clone()).collect();
+      links.extend(domain_links(text, &taken).filter(|(_, url)| is_image_url(url)));
+      links.sort_by_key(|(range, _)| range.start);
+    }
+    // Lenient also takes `//host` and `/host`, which open as `https`.
+    LinkDetection::Lenient => {
+      let taken: SmallVec<[Range<usize>; 4]> =
+        links.iter().map(|(range, _)| range.clone()).collect();
+      links.extend(protocol_relative_links(text, &taken));
+      let taken: SmallVec<[Range<usize>; 4]> =
+        links.iter().map(|(range, _)| range.clone()).collect();
+      links.extend(slash_links(text, &taken));
       let taken: SmallVec<[Range<usize>; 4]> =
         links.iter().map(|(range, _)| range.clone()).collect();
       links.extend(domain_links(text, &taken).filter(|(_, url)| is_image_url(url)));
@@ -290,6 +303,9 @@ pub(crate) fn mark_web_links(
       links.extend(protocol_relative_links(text, &taken));
       let taken: SmallVec<[Range<usize>; 4]> =
         links.iter().map(|(range, _)| range.clone()).collect();
+      links.extend(slash_links(text, &taken));
+      let taken: SmallVec<[Range<usize>; 4]> =
+        links.iter().map(|(range, _)| range.clone()).collect();
       links.extend(domain_links(text, &taken));
       links.sort_by_key(|(range, _)| range.start);
     }
@@ -298,7 +314,7 @@ pub(crate) fn mark_web_links(
 }
 
 /// Links written with a scheme. `lenient` also takes a scheme missing its leading letters, as in
-/// `ttp://` or `tps://`.
+/// `ttp://`, `tps://`, `s://`, or `://`. A missing scheme opens as `https`.
 pub(crate) fn scheme_links(
   text: &str,
   lenient: bool,
@@ -334,7 +350,9 @@ fn web_scheme(written: &str, lenient: bool) -> Option<&'static str> {
   match written.as_str() {
     "http" => Some("http"),
     "https" => Some("https"),
-    _ if !lenient || written.len() < 2 => None,
+    _ if !lenient => None,
+    // `://host` has no scheme letters. `https` is checked first, so that empty prefix opens as
+    // `https` rather than `http`.
     _ if "https".ends_with(&written) => Some("https"),
     _ if "http".ends_with(&written) => Some("http"),
     _ => None,
@@ -367,6 +385,45 @@ fn protocol_relative_links<'a>(
         continue;
       }
       if let Ok(url) = Url::parse(&format!("https:{}", &text[start..end]))
+        && let Some(url) = web_url(url)
+      {
+        return Some((start..end, url));
+      }
+    }
+    None
+  })
+}
+
+/// Links written as `/host`, such as `/example.com`, outside `taken`. They open as `https`.
+fn slash_links<'a>(
+  text: &'a str,
+  taken: &'a [Range<usize>],
+) -> impl Iterator<Item = (Range<usize>, String)> + 'a {
+  let mut from = 0;
+  std::iter::from_fn(move || {
+    while let Some(found) = text[from..].find('/') {
+      let start = from + found;
+      let rest = start + 1;
+      from = rest;
+      // `://` and `//` are handled elsewhere, and a slash inside a URL is not a new link.
+      if rest < text.len() && text.as_bytes()[rest] == b'/' {
+        continue;
+      }
+      if start > 0 && text[..start].chars().next_back().is_some_and(is_url_char) {
+        continue;
+      }
+      let end = url_end(text, rest);
+      from = rest.max(end);
+      if end <= rest || !is_domain_like(&text[rest..end]) {
+        continue;
+      }
+      if taken
+        .iter()
+        .any(|range| range.start < end && start < range.end)
+      {
+        continue;
+      }
+      if let Ok(url) = Url::parse(&format!("https://{}", &text[rest..end]))
         && let Some(url) = web_url(url)
       {
         return Some((start..end, url));
@@ -762,18 +819,49 @@ mod tests {
       strict[1].clone(),
       ("ttp://c.example", "http://c.example/".to_string()),
       ("tps://d.example/", "https://d.example/".to_string()),
+      (
+        "//i.imgurl/asdfasdf",
+        "https://i.imgurl/asdfasdf".to_string(),
+      ),
     ];
     assert_eq!(web_texts(text, LinkDetection::Lenient), lenient);
-    let mut loose = lenient.to_vec();
-    loose.extend([
+    let loose = [
+      strict[0].clone(),
+      strict[1].clone(),
+      ("ttp://c.example", "http://c.example/".to_string()),
+      ("tps://d.example/", "https://d.example/".to_string()),
       ("www.f.example/g", "http://www.f.example/g".to_string()),
       ("h.example", "http://h.example/".to_string()),
       (
         "//i.imgurl/asdfasdf",
         "https://i.imgurl/asdfasdf".to_string(),
       ),
-    ]);
+    ];
     assert_eq!(web_texts(text, LinkDetection::Loose), loose);
+  }
+
+  #[test]
+  fn lenient_links_fill_in_https_for_a_truncated_prefix() {
+    let text =
+      "s://i.imgur.com/NbApqju.jpeg ://a.example/x //b.example/y /c.example/z p://d.example";
+    assert!(web_texts(text, LinkDetection::None).is_empty());
+    assert!(web_texts(text, LinkDetection::Strict).is_empty());
+    let lenient = [
+      (
+        "s://i.imgur.com/NbApqju.jpeg",
+        "https://i.imgur.com/NbApqju.jpeg".to_string(),
+      ),
+      ("://a.example/x", "https://a.example/x".to_string()),
+      ("//b.example/y", "https://b.example/y".to_string()),
+      ("/c.example/z", "https://c.example/z".to_string()),
+      ("p://d.example", "http://d.example/".to_string()),
+    ];
+    assert_eq!(web_texts(text, LinkDetection::Lenient), lenient);
+    assert_eq!(web_texts(text, LinkDetection::Loose), lenient);
+    assert_eq!(
+      web_texts("/example.com", LinkDetection::Lenient),
+      [("/example.com", "https://example.com/".to_string())]
+    );
   }
 
   #[test]

@@ -414,7 +414,7 @@ impl Posts {
         .map(render_html_text)
         .map(SharedString::new)
         .unwrap_or(EMPTY),
-      None => label!(self.session, cx, "posts-title").unwrap_or(EMPTY),
+      None => label!(self.session, cx, "posts-title"),
     };
     let (open_label, copy_label, refresh_label, schedule_label) = label!(
       self.session,
@@ -423,8 +423,7 @@ impl Posts {
       "posts-copy_link",
       "refresh",
       "posts-schedule"
-    )
-    .unwrap_or((EMPTY, EMPTY, EMPTY, EMPTY));
+    );
     let thread_url = self.thread_url.clone();
     let thread_id = self.thread.as_ref().map(ThreadId::from);
     let scheduled = self.thread.as_ref().is_some_and(thread_scheduled);
@@ -495,8 +494,7 @@ impl Posts {
   pub(crate) fn render_posts(&self, cx: &mut Context<Self>) -> impl IntoElement {
     let view = cx.entity();
     let link_color = cx.theme().link;
-    let (open_label, copy_label) =
-      label!(self.session, cx, "posts-open_link", "posts-copy_link").unwrap_or((EMPTY, EMPTY));
+    let (open_label, copy_label) = label!(self.session, cx, "posts-open_link", "posts-copy_link");
     let links = Rc::new(PostBodyLinks {
       base_url: self.board_url.clone(),
       link_detection: self.link_detection,
@@ -676,6 +674,7 @@ impl Posts {
     let menu_url = picture_url.clone();
     let click_url = picture_url;
     let click_path = path.clone();
+    let session = self.session.clone();
     Some(
       div()
         .id((
@@ -686,8 +685,14 @@ impl Posts {
         .min_h(px(self.thumbnail_size.pixels()))
         .max_h(px(self.thumbnail_size.pixels()))
         .cursor_pointer()
-        .on_click(move |_, _, app| {
-          ImageViewer::open(click_url.clone(), click_path.clone(), app);
+        .on_click(move |_, window, app| {
+          ImageViewer::open(
+            session.clone(),
+            click_url.clone(),
+            click_path.clone(),
+            window,
+            app,
+          );
         })
         .child(
           img(path)

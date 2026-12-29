@@ -175,7 +175,8 @@ impl ThumbnailSize {
 pub(crate) enum LinkDetection {
   /// `http://` and `https://` only.
   Strict,
-  /// Also a scheme missing its leading letters, such as `ttp://` or `tps://`.
+  /// Also a scheme missing its leading letters, such as `ttp://`, `s://`, `://host`, or `/host`.
+  /// A missing scheme opens as `https`.
   #[default]
   Lenient,
   /// Also domain-like text without a scheme, such as `example.com/xyz`.

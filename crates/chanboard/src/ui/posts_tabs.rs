@@ -293,7 +293,7 @@ impl PostsTabs {
       .when_some(self.index, |this, position| this.selected_index(position))
       .menu(true)
       .w_full()
-      .h_10()
+      .h_8()
       // .max_width(px(256.))
       .folder()
       .children(self.render_tabs(window, cx))
@@ -327,7 +327,7 @@ impl PostsTabs {
             "refresh",
             "close",
           )
-          .unwrap_or((EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY));
+          ;
         let copy_thread_link_item = {
           let item = PopupMenuItem::new(copy_label)
             .icon(IconName::Copy)

@@ -51,7 +51,7 @@ impl RenameBoardSet {
   fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
     let name = self.name_state.read(cx).value().trim().to_string();
     if name.is_empty() {
-      self.error = label!(self.session, cx, "rename_board_set-empty").ok();
+      self.error = Some(label!(self.session, cx, "rename_board_set-empty"));
       cx.notify();
       return;
     }
@@ -96,8 +96,7 @@ impl Render for RenameBoardSet {
       "import_boards-name",
       "boards_tree-rename",
       "cancel"
-    )
-    .unwrap_or_default();
+    );
     v_flex()
       .id(Self::ID)
       .size_full()

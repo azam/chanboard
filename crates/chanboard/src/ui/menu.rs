@@ -86,8 +86,7 @@ impl MenuBar {
       "menuitem-maximize",
       "menuitem-restore",
       "quit",
-    )
-    .expect("failed getting labels");
+    );
     let jobs_paused = self.read_session(cx, |session, cx| {
       session
         .jobs
@@ -147,8 +146,8 @@ impl Render for MenuBar {
     TitleBar::new().child(
       h_flex()
         .id(Self::ID)
-        .size_full()
-        .gap_1()
+        .h_full()
+        .gap_2()
         .child(Icon::new(AppIconName::AppOutline).large())
         .child(self.app_menu_bar.clone()),
     )

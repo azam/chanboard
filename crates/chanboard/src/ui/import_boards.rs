@@ -74,7 +74,7 @@ impl ImportBoards {
         None => state,
       }
     });
-    let bbsmenu = label!(session, cx, "import_type-bbsmenu").unwrap_or_default();
+    let bbsmenu = label!(session, cx, "import_type-bbsmenu");
     let import_types = vec![(ImportType::BbsMenu, bbsmenu)];
     let import_type_state = cx.new(|cx| {
       SelectState::new(
@@ -191,8 +191,7 @@ impl ImportBoards {
       "import_boards-import",
       "cancel",
       "import_boards-title"
-    )
-    .unwrap_or_default();
+    );
     let _ = title;
     let updating = self.board_set.is_some();
     h_form()
@@ -242,7 +241,7 @@ impl HasWeakSession for ImportBoards {
 
 impl Render for ImportBoards {
   fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-    let title = label!(self.session, cx, "import_boards-title").unwrap_or_default();
+    let title = label!(self.session, cx, "import_boards-title");
     v_flex()
       .id(Self::ID)
       .size_full()

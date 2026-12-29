@@ -1,7 +1,7 @@
 # ChanBoard | ちゃんボード
 
 [![Latest](https://img.shields.io/github/v/release/azam/chanboard?filter=chanboard-v*&label=latest)](https://github.com/azam/chanboard/releases/latest)
-[![GitHub stars](https://img.shields.io/github/stars/azam/chanboard)](https://github.com/azam/chanboard/stargazers)
+[![GitHub stars](https://img.shields.io/github/stars/azam/chanboard)](https://github.com/azam/chanboard)
 
 ![ChanBoard icon](assets/icons/app.svg)
 
