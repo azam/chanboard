@@ -4,6 +4,7 @@ use gpui_kit::{
   TaskExt, Window, div,
 };
 
+use crate::actions;
 use crate::events::ConfigEvent;
 use crate::session::Session;
 use crate::state::WindowType;
@@ -15,7 +16,6 @@ use crate::ui::posts_tabs;
 use crate::ui::scheduled_threads::ScheduledThreads;
 use crate::ui::settings::Settings;
 use crate::ui::threads::ThreadsTable;
-use crate::{APP_NAME, actions};
 
 pub(crate) struct Main {
   session: Entity<Session>,
@@ -24,11 +24,15 @@ pub(crate) struct Main {
   threads_table: Entity<ThreadsTable>,
   // posts: Entity<Posts>,
   posts_tabs: Entity<posts_tabs::PostsTabs>,
+  _window_display_observer: Subscription,
   _window_bounds_observer: Subscription,
   _config_listener: Subscription,
 }
 
 impl Main {
+  pub(crate) const MIN_WIDTH: f32 = 320.;
+  pub(crate) const MIN_HEIGHT: f32 = 240.;
+
   const ID: &'static str = "main";
   const THREADS_LAYOUT_ID: &'static str = "main-threads_layout";
 
@@ -36,31 +40,39 @@ impl Main {
     let menu_bar = MenuBar::new(session.clone(), window, cx);
     let boards_tree = BoardsTree::new(session.clone(), cx);
     let threads_table = ThreadsTable::new(session.clone(), window, cx);
-    // let posts = Posts::new(session.clone(), cx);
     let posts_tabs = posts_tabs::PostsTabs::new(session.clone(), window, cx);
-    let session_clone = session.clone();
-    let _window_bounds_observer =
-      cx.observe_window_bounds(window, move |_main, window, cx_main| {
-        let bounds = window.window_bounds();
-        let current_window_type = WindowType::from(bounds);
-        let current = bounds.get_bounds();
-        session_clone.update(cx_main, |session, cx_session| {
-          session.update_state(cx_session, |state| {
-            state.window_type = current_window_type;
-            state.main_origin = current.origin;
-            state.main_size = current.size;
-          });
+    let _window_display_observer = cx.observe_window_display(window, move |main, window, cx| {
+      let current_display_uuid = window
+        .display(cx)
+        .and_then(|display| display.uuid().ok().map(|uuid| uuid.to_string()));
+      main.session.update(cx, |session, cx_session| {
+        session.update_state(cx_session, |state| {
+          state.main_display_uuid = current_display_uuid;
         });
       });
+    });
+    let _window_bounds_observer = cx.observe_window_bounds(window, move |main, window, cx| {
+      let bounds = window.window_bounds();
+      let current_window_type = WindowType::from(bounds);
+      let current = bounds.get_bounds();
+      main.session.update(cx, |session, cx_session| {
+        session.update_state(cx_session, |state| {
+          state.window_type = current_window_type;
+          state.main_origin = current.origin;
+          state.main_size = current.size;
+        });
+      });
+    });
     let _config_listener = cx.subscribe(&session, |_, _, ConfigEvent::Updated, cx| cx.notify());
-    window.set_window_title(APP_NAME);
+    let app_name = label!(session, cx, "app_name");
+    window.set_window_title(app_name.as_str());
     Self {
       session,
       menu_bar,
       boards_tree,
       threads_table,
-      // posts,
       posts_tabs,
+      _window_display_observer,
       _window_bounds_observer,
       _config_listener,
     }

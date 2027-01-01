@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  release:
+  release-kanichan:
     runs-on: ubuntu-latest
     env:
       CARGO_INCREMENTAL: 0

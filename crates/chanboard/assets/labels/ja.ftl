@@ -23,6 +23,7 @@
 -restore = 元のサイズに戻す
 -starred = お気に入り
 -font = フォント
+-datetime-range = 期間
 
 ### 共通の操作
 ###
@@ -41,8 +42,12 @@ app_name = { -app-name }
 default = デフォルト
 language = 言語
 locale = ロケール
+time_zone = タイムゾーン
 
 ## プレースホルダー
+placeholder-not_set = 未設定
+placeholder-not_selected = 未選択
+placeholder-empty = 空
 placeholder-select = 選択してください
 
 ## アプリメニュー (app/menu.rs)
@@ -103,6 +108,8 @@ import_type-bbsmenu = bbsmenu
 ## スレッド一覧 (app/ui/threads.rs)
 threads_table-title = { -title }
 threads_table-schedule = { -thread }を定期的に更新
+threads_table-filter = 絞り込む
+threads_table-columns = 列
 threads_column-key = キー
 threads_column-title = { -title }
 threads_column-created_at = 作成日時
@@ -110,12 +117,14 @@ threads_column-fetched_at = 取得日時
 threads_column-post_count = { -post }数
 threads_column-fetched_post_at = { -post }取得日時
 threads_column-fetched_post_count = 取得{ -post }数
-# スレッドの伸びる速さ
 threads_column-velocity = 勢い
+threads_column-is_archived = アーカイブ済み
 threads_column-is_deleted = 削除
-# 板ツリーと同じ語。訳し分けできるよう ID は分けてある。
 threads_column-is_starred = { -starred }
 threads_column-is_scheduled = 定期更新
+threads_filter-created_at_range = { threads_column-created_at }
+threads_filter-fetched_at_range = { threads_column-fetched_at }
+threads_filter-fetched_post_at_range = { threads_column-fetched_post_at }
 
 ## レス (app/ui/posts.rs)
 posts-title = { -post }

@@ -13,6 +13,7 @@ use gpui_kit::{
   WindowDecorations, WindowKind, div, px, size,
 };
 use icu::locale::Locale;
+use jiff::tz::TimeZone;
 use unic_langid::LanguageIdentifier;
 
 use crate::actions;
@@ -29,6 +30,8 @@ pub(crate) struct Settings {
   lang_state: Entity<SelectState<Vec<SharedString>>>,
   locales: Vec<(Locale, SharedString)>,
   locale_state: Entity<SelectState<Vec<SharedString>>>,
+  time_zones: Vec<(TimeZone, SharedString)>,
+  time_zone_state: Entity<SelectState<SearchableVec<SharedString>>>,
   post_font_state: Entity<SelectState<SearchableVec<SharedString>>>,
   color_schemes: Vec<(ColorScheme, SharedString)>,
   color_scheme_state: Entity<SelectState<Vec<SharedString>>>,
@@ -108,6 +111,32 @@ impl Settings {
         cx,
       )
       .searchable(false)
+    });
+    let time_zones = Self::enumerate_time_zones(&session, cx);
+    let time_zone_idx = session
+      .read_with(cx, |session, _| {
+        session
+          .config()
+          .time_zone
+          .clone()
+          .and_then(|value| time_zones.iter().position(|(id, _)| id == &value))
+          .map(IndexPath::new)
+      })
+      .expect("failed reading session");
+    let time_zone_state = cx.new(|cx| {
+      SelectState::new(
+        SearchableVec::new(
+          time_zones
+            .iter()
+            .map(|(_, l)| l)
+            .cloned()
+            .collect::<Vec<SharedString>>(),
+        ),
+        time_zone_idx,
+        window,
+        cx,
+      )
+      .searchable(true)
     });
     let fonts = Self::enumerate_fonts(&session, cx);
     let post_font_idx = session
@@ -240,6 +269,8 @@ impl Settings {
       lang_state,
       locales,
       locale_state,
+      time_zones,
+      time_zone_state,
       post_font_state,
       color_schemes,
       color_scheme_state,
@@ -321,6 +352,28 @@ impl Settings {
       .collect()
   }
 
+  fn enumerate_time_zones(
+    _session: &WeakEntity<Session>,
+    _cx: &mut App,
+  ) -> Vec<(TimeZone, SharedString)> {
+    jiff::tz::db()
+      .available()
+      .filter_map(|tzid| {
+        TimeZone::get(tzid.as_str()).ok().and_then(|tz| {
+          let tz_clone = tz.clone();
+          if let Some(iana_name) = tz_clone
+            .primary_iana_name()
+            .or_else(|| tz_clone.iana_name())
+          {
+            Some((tz, SharedString::from(iana_name)))
+          } else {
+            None
+          }
+        })
+      })
+      .collect()
+  }
+
   fn enumerate_fonts(_session: &WeakEntity<Session>, cx: &mut App) -> Vec<SharedString> {
     cx.text_system()
       .all_font_names()
@@ -372,6 +425,7 @@ impl Settings {
       display_label,
       lang_label,
       locale_label,
+      time_zone_label,
       post_font_label,
       color_scheme_label,
       link_detection_label,
@@ -386,6 +440,7 @@ impl Settings {
       "settings-display-title",
       "language",
       "locale",
+      "time_zone",
       "post_font",
       "color_scheme",
       "link_detection",
@@ -463,6 +518,14 @@ impl Settings {
         ),
       )
       .child(
+        field().label(time_zone_label).child(
+          Select::new(&self.time_zone_state)
+            .cleanable(true)
+            .placeholder(default_label.clone())
+            .highlight_matches(true),
+        ),
+      )
+      .child(
         field().label(post_font_label).child(
           Select::new(&self.post_font_state)
             .cleanable(true)
@@ -495,6 +558,13 @@ impl Settings {
               .selected_index(cx)
               .and_then(|idx| this.locales.get(idx.row))
               .map(|(id, _)| id.to_string());
+            let time_zone = this
+              .time_zone_state
+              .read(cx)
+              .selected_index(cx)
+              .and_then(|idx| this.time_zones.get(idx.row))
+              .map(|(id, _)| id)
+              .cloned();
             let post_font = this
               .post_font_state
               .read(cx)
@@ -526,6 +596,7 @@ impl Settings {
             this.update_config(cx, |config| {
               config.lang = lang;
               config.locale = locale;
+              config.time_zone = time_zone;
               config.post_font = post_font;
               config.color_scheme = color_scheme;
               config.link_detection = link_detection;

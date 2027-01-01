@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use kanichan::{BoardContext, BoardId, BoardType, Fetcher, SortDirection, ThreadId};
 
-use crate::app::{BOARDS_FILE, Boards, BoxedFetcher, CONFIG_FILE, STATE_FILE};
+use crate::app::{BOARDS_FILE, CONFIG_FILE, STATE_FILE};
 use crate::config::Config;
 use crate::error::Error;
 use crate::events::{BoardEvent, BoardSetEvent, ConfigEvent, PostEvent, StateEvent, ThreadEvent};
@@ -18,12 +18,14 @@ use crate::http::BoardFetcher;
 use crate::jobs::Jobs;
 use crate::labels::{DateTimeFormat, LabelId, Labels};
 use crate::state::State;
-use crate::types::{Board, BoardAttrs, BoardSet, PostAttrs, Thread, ThreadAttrs};
+use crate::types::{
+  Board, BoardAttrs, BoardSet, Boards, BoxedFetcher, PostAttrs, Thread, ThreadAttrs,
+};
 use crate::ui::threads::ThreadsColumns;
 use crate::utils::ThrottledExecutor;
 
 /// The state changes many times a second while a window or a column is resized.
-const SAVE_STATE_INTERVAL: Duration = Duration::from_secs(5);
+const SAVE_STATE_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub(crate) struct Session {
@@ -52,7 +54,12 @@ impl Session {
     cx: &mut Context<Self>,
   ) -> Result<Session, Error> {
     let config = Self::load_config(&config_dir.join(CONFIG_FILE))?;
-    let labels = Labels::try_new(config.lang.clone(), config.locale.clone(), cx)?;
+    let labels = Labels::try_new(
+      config.lang.clone(),
+      config.locale.clone(),
+      config.time_zone.clone(),
+      cx,
+    )?;
     let fetcher: BoxedFetcher = Box::new(move |board_type| BoardFetcher::new(*board_type));
     let boards =
       BoardContext::try_new(data_dir.join(BOARDS_FILE), Duration::from_secs(10), fetcher)?;
@@ -149,9 +156,13 @@ impl Session {
     }
 
     if self.config.lang != previous.lang || self.config.locale != previous.locale {
-      let (lang, locale) = (self.config.lang.clone(), self.config.locale.clone());
+      let (lang, locale, time_zone) = (
+        self.config.lang.clone(),
+        self.config.locale.clone(),
+        self.config.time_zone.clone(),
+      );
       self.labels.update(cx, |labels, cx| {
-        *labels = Labels::try_new(lang, locale, cx).expect("failed loading labels");
+        *labels = Labels::try_new(lang, locale, time_zone, cx).expect("failed loading labels");
         cx.notify();
       });
     }
@@ -503,6 +514,11 @@ pub(crate) trait HasWeakSession {
       .session()
       .update(cx, |session, cx| session.update_config(cx, update))
       .expect("failed updating session")
+  }
+
+  #[inline(always)]
+  fn state(&self, cx: &impl AppContext) -> State {
+    self.read_session(cx, |session, _cx| session.state.clone())
   }
 
   #[inline(always)]

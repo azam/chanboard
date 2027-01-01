@@ -8,7 +8,6 @@ pub(crate) mod menu;
 pub(crate) mod post;
 pub(crate) mod posts;
 pub(crate) mod posts_tabs;
-pub(crate) mod posts_v1;
 pub(crate) mod rename_board_set;
 pub(crate) mod scheduled_threads;
 pub(crate) mod settings;

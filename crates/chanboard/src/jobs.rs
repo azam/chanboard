@@ -9,12 +9,11 @@ use gpui_kit::{
 };
 use kanichan::{AttrsExpr, BoardId, BoardTable, QueryExpr, ThreadField, ThreadId, ThreadTable};
 
-use crate::app::Boards;
 use crate::error::Error;
 use crate::events::{BoardEvent, BoardSetEvent, JobsEvent, ThreadEvent};
 use crate::session::Session;
 use crate::types::{
-  Board, BoardAttrs, BoardSet, DEFAULT_UPDATE_INTERVAL, PostAttrs, Thread, ThreadAttrs,
+  Board, BoardAttrs, BoardSet, Boards, DEFAULT_UPDATE_INTERVAL, PostAttrs, Thread, ThreadAttrs,
   update_interval,
 };
 

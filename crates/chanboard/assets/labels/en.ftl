@@ -136,6 +136,12 @@
        *[uppercase] Font
     }
 
+-datetime-range =
+    { $capitalization ->
+        [lowercase] range
+       *[uppercase] Range
+    }
+
 ### Shared actions
 ###
 ### Looked up by the UI, and reused from other messages as { quit }.
@@ -153,9 +159,13 @@ app_name = { -app-name }
 default = Default
 language = Language
 locale = Locale
+time_zone = Time zone
 
 ## Placeholders
-placeholder-select = Please select
+placeholder-not_set = Not set
+placeholder-not_selected = Not selected
+placeholder-empty = Empty
+placeholder-select = Select
 
 ## App menu (app/menu.rs)
 menu-window = { -window }
@@ -215,6 +225,8 @@ import_type-bbsmenu = bbsmenu
 ## Threads table (app/ui/threads.rs)
 threads_table-title = { -thread }
 threads_table-schedule = Update { -thread(capitalization: "lowercase") } on a schedule
+threads_table-filter = Filter
+threads_table-columns = Columns
 threads_column-key = Key
 threads_column-title = { -title }
 threads_column-created_at = Created
@@ -222,12 +234,14 @@ threads_column-fetched_at = Fetched
 threads_column-post_count = { -post }
 threads_column-fetched_post_at = { -post } fetched
 threads_column-fetched_post_count = Fetched { -post(capitalization: "lowercase") }
-# How fast a thread gets new posts.
 threads_column-velocity = Velocity
+threads_column-is_archived = Archived
 threads_column-is_deleted = Deleted
-# Same English as the boards tree, kept separate so a locale can use a different word.
 threads_column-is_starred = { -starred }
 threads_column-is_scheduled = Scheduled
+threads_filter-created_at_range = { threads_column-created_at }
+threads_filter-fetched_at_range = { threads_column-fetched_at }
+threads_filter-fetched_post_at_range = { threads_column-fetched_post_at }
 
 ## Posts (app/ui/posts.rs)
 posts-title = { -post }

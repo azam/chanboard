@@ -1,28 +1,62 @@
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
 use crate::http::USER_AGENT_DEFAULT;
 use crate::labels::{DEFAULT_LANG, DEFAULT_LOCALE};
 use crate::theme::{Axis, ColorScheme};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Config {
-  #[serde(default = "Config::default_lang")]
+  #[serde(
+    skip_serializing_if = "Option::is_none",
+    default = "Config::default_lang"
+  )]
   pub(crate) lang: Option<String>,
-  #[serde(default = "Config::default_locale")]
+  #[serde(
+    skip_serializing_if = "Option::is_none",
+    default = "Config::default_locale"
+  )]
   pub(crate) locale: Option<String>,
-  #[serde(default = "Config::default_post_font")]
+  #[serde(
+    skip_serializing_if = "Option::is_none",
+    default = "Config::default_time_zone",
+    with = "jiff::fmt::serde::tz::optional"
+  )]
+  pub(crate) time_zone: Option<TimeZone>,
+  #[serde(
+    skip_serializing_if = "Option::is_none",
+    default = "Config::default_post_font"
+  )]
   pub(crate) post_font: Option<String>,
-  #[serde(default = "Config::default_color_scheme")]
+  #[serde(
+    skip_serializing_if = "Option::is_none",
+    default = "Config::default_color_scheme"
+  )]
   pub(crate) color_scheme: Option<ColorScheme>,
-  #[serde(default = "Config::default_threads_layout")]
+  #[serde(
+    skip_serializing_if = "Option::is_none",
+    default = "Config::default_threads_layout"
+  )]
   pub(crate) threads_layout: Option<Axis>,
-  #[serde(default = "Config::default_threads_reload_interval_secs")]
+  #[serde(
+    skip_serializing_if = "Option::is_none",
+    default = "Config::default_threads_reload_interval_secs"
+  )]
   pub(crate) threads_reload_interval_secs: Option<u64>,
-  #[serde(default = "Config::default_link_detection")]
+  #[serde(
+    skip_serializing_if = "Option::is_none",
+    default = "Config::default_link_detection"
+  )]
   pub(crate) link_detection: Option<LinkDetection>,
-  #[serde(default = "Config::default_image_user_agent")]
+  #[serde(
+    skip_serializing_if = "Option::is_none",
+    default = "Config::default_image_user_agent"
+  )]
   pub(crate) image_user_agent: Option<String>,
-  #[serde(default = "Config::default_thumbnail_size")]
+  #[serde(
+    skip_serializing_if = "Option::is_none",
+    default = "Config::default_thumbnail_size"
+  )]
   pub(crate) thumbnail_size: Option<ThumbnailSize>,
 }
 
@@ -40,8 +74,10 @@ impl Config {
 
   #[inline(always)]
   pub(crate) fn resolve_lang(&self) -> String {
-    let value = self.lang.clone();
-    value.unwrap_or_else(|| DEFAULT_LANG.to_string())
+    self
+      .lang
+      .clone()
+      .unwrap_or_else(|| DEFAULT_LANG.to_string())
   }
 
   #[inline(always)]
@@ -51,8 +87,20 @@ impl Config {
 
   #[inline(always)]
   pub(crate) fn resolve_locale(&self) -> String {
-    let value = self.locale.clone();
-    value.unwrap_or_else(|| DEFAULT_LOCALE.to_string())
+    self
+      .locale
+      .clone()
+      .unwrap_or_else(|| DEFAULT_LOCALE.to_string())
+  }
+
+  #[inline(always)]
+  pub(crate) fn default_time_zone() -> Option<TimeZone> {
+    None
+  }
+
+  #[inline(always)]
+  pub(crate) fn resolve_time_zone(&self) -> TimeZone {
+    self.time_zone.clone().unwrap_or_else(TimeZone::system)
   }
 
   #[inline(always)]
@@ -134,6 +182,7 @@ impl Default for Config {
     Self {
       lang: Self::default_lang(),
       locale: Self::default_locale(),
+      time_zone: Self::default_time_zone(),
       post_font: Self::default_post_font(),
       color_scheme: Self::default_color_scheme(),
       threads_layout: Self::default_threads_layout(),

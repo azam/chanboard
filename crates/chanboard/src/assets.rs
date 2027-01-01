@@ -16,13 +16,16 @@ pub(crate) const APP_OUTLINE_ICON_PATH: &str = "icons/app_outline.svg";
 icon_assets!(
   ExtraIcons,
   [
-    Trash,
+    BetweenVerticalStart,
+    ChevronsLeftRightEllipsis,
+    Funnel,
     MessagesSquare,
     MessageSquare,
     RotateCwFadingClock,
     Scan,
     Timer,
-    TimerOff
+    TimerOff,
+    Trash,
   ]
 );
 

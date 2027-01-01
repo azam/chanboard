@@ -13,7 +13,7 @@ on:
         type: string
 
 jobs:
-  linux:
+  release-chanboard-linux:
     runs-on: ubuntu-latest
     env:
       # Debug info and incremental caches take most of the disk, and CI never reuses them.
@@ -82,7 +82,7 @@ jobs:
             chanboard-x86_64.AppImage.zsync
           if-no-files-found: error
 
-  windows:
+  release-chanboard-windows:
     runs-on: windows-latest
     env:
       # Debug info and incremental caches take most of the disk, and CI never reuses them.
@@ -133,7 +133,7 @@ jobs:
           name: windows
           path: target/release/chanboard.exe
 
-  macos:
+  release-chanboard-macos:
     runs-on: macos-latest
     env:
       # Debug info and incremental caches take most of the disk, and CI never reuses them.
@@ -184,7 +184,7 @@ jobs:
           path: chanboard.app.zip
 
   release:
-    needs: [linux, windows, macos]
+    needs: [release-chanboard-linux, release-chanboard-windows, release-chanboard-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write

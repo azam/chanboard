@@ -1,11 +1,17 @@
+use std::rc::Rc;
 use std::time::Duration;
 
-use kanichan::{Empty, JsonAttrsExt};
+use kanichan::{BoardContext, BoardType, Empty, JsonAttrsExt};
+
+use crate::http::BoardFetcher;
 
 /// Wait between two jobs of a board set without an interval of its own.
 pub(crate) const DEFAULT_UPDATE_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(1);
 pub(crate) const MAX_UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+pub(crate) type BoxedFetcher = Box<dyn Fn(&BoardType) -> BoardFetcher + Send + Sync>;
+pub(crate) type Boards = Rc<BoardContext<BoxedFetcher>>;
 
 // TODO: replace with type alias impl trait when stable
 // https://github.com/rust-lang/rust/issues/63063

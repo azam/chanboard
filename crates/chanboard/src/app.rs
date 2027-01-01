@@ -2,19 +2,18 @@ use std::fmt::Display;
 use std::fs::remove_file;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::rc::Rc;
 
+use gpui_kit::accesskit::Uuid;
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::{
-  App, AppContext, Global, KeyBinding, SharedString, Subscription, TaskExt, WindowDecorations,
-  application, open_window, px, size,
+  App, AppContext, Global, KeyBinding, SharedString, Subscription, TaskExt, WindowBounds,
+  WindowDecorations, application, open_window, px, size,
 };
-use kanichan::{BoardContext, BoardType};
 
 use crate::actions;
 use crate::assets::AppAssets;
 use crate::error::Error;
-use crate::http::{AppFetcher, BoardFetcher};
+use crate::http::AppFetcher;
 use crate::session::Session;
 use crate::ui::main::Main;
 
@@ -29,12 +28,10 @@ pub(crate) const CONFIG_FILE: &str = "config.toml";
 pub(crate) const STATE_FILE: &str = "state.toml";
 pub(crate) const BOARDS_FILE: &str = "boards.db";
 
+// Useful variables
 pub(crate) const EMPTY: SharedString = SharedString::new_static("");
 pub(crate) const EMPTY_STRING: String = String::new();
-
-// Types
-pub(crate) type BoxedFetcher = Box<dyn Fn(&BoardType) -> BoardFetcher + Send + Sync>;
-pub(crate) type Boards = Rc<BoardContext<BoxedFetcher>>;
+pub(crate) const ZERO_STR: &'static str = "0";
 
 pub(crate) struct Globals {
   _on_app_closed: Subscription,
@@ -78,6 +75,8 @@ pub(crate) fn run(config_dir: &Path, data_dir: &Path) -> Result<(), Error> {
 }
 
 fn run_inner(config_dir: &Path, data_dir: &Path, app: &mut App) {
+  let is_new_state = !config_dir.join(STATE_FILE).is_file();
+
   app.set_app_identity(APP_ID, APP_NAME);
   app.set_http_client(AppFetcher::installed());
 
@@ -115,11 +114,56 @@ fn run_inner(config_dir: &Path, data_dir: &Path, app: &mut App) {
   //   }),
   //   ..Default::default()
   // };
+
   let mut opts = TitleBar::window_options();
   opts.window_decorations = Some(WindowDecorations::Client);
   opts.app_id = Some(APP_ID.to_string());
-  opts.window_min_size = Some(size(px(400.), px(400.)));
-  opts.window_bounds = Some(session.read(app).state().to_window_bounds());
+  opts.window_min_size = Some(size(px(Main::MIN_WIDTH), px(Main::MIN_HEIGHT)));
+  opts.display_id = if is_new_state {
+    // Use the first display, instead of active/primary which is None on Wayland
+    app.displays().first().map(|display| display.id())
+  } else {
+    // Match using uuid, since display id u64 may change
+    if let Some(state_uuid) = session
+      .read(app)
+      .state()
+      .main_display_uuid
+      .as_deref()
+      .map(Uuid::parse_str)
+      .and_then(Result::ok)
+    {
+      app
+        .displays()
+        .iter()
+        .find(|display| {
+          display
+            .uuid()
+            .ok()
+            .filter(|uuid| uuid == &state_uuid)
+            .is_some()
+        })
+        .map(|display| display.id())
+    } else {
+      None
+    }
+  };
+  opts.window_bounds = if is_new_state {
+    if let Some(display) = app.displays().first() {
+      // Scale down from display size
+      let ratio = 0.5;
+      let bounds_size = size(
+        (display.visible_bounds().size.width * ratio).max(px(Main::MIN_WIDTH)),
+        (display.visible_bounds().size.height * ratio).max(px(Main::MIN_HEIGHT)),
+      );
+      Some(WindowBounds::centered(Some(display.id()), bounds_size, app))
+    } else {
+      // Default state values
+      Some(session.read(app).state().main_window_bounds())
+    }
+  } else {
+    // Read from saved state
+    Some(session.read(app).state().main_window_bounds())
+  };
 
   let session_clone = session.clone();
   let main_task = open_window(opts, app, move |window, app| {

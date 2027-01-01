@@ -12,6 +12,7 @@ use fluent_fallback::generator::{
 };
 use fluent_fallback::types::ResourceId;
 use futures::Stream;
+use gpui_kit::component::date_picker::DateTime as DatePickerDateTime;
 use gpui_kit::{App, SharedString};
 use icu::calendar::Date;
 use icu::datetime::DateTimeFormatter;
@@ -25,12 +26,13 @@ use icu::locale::fallback::LocaleFallbacker;
 use icu::time::zone::{UtcOffset, ZoneNameTimestamp};
 use icu::time::{Time, TimeZone, ZonedDateTime};
 use include_dir::{Dir, File};
-use jiff::Timestamp;
+use jiff::Timestamp as JiffTimestamp;
 use jiff::tz::TimeZone as JiffTimeZone;
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use unic_langid::LanguageIdentifier;
 
+use crate::app::{EMPTY, EMPTY_STRING};
 use crate::assets::ASSETS;
 use crate::error::Error;
 
@@ -200,11 +202,14 @@ impl BundleGenerator for AssetsBundleGenerator {
   }
 }
 
+// NOTE: I use ICU and Fluent to understand how those two libraries work.
+// It is much more easier to use jiff for datetime formatting and rust-i18n for labels because it is bundled with gpui.
+// ICU library usage should be contained internally here. Functions called by others should use jiff.
 pub(crate) struct Labels {
   locale: Locale,
   l10n: Localization<AssetsBundleGenerator, Vec<LanguageIdentifier>>,
-  icu_timezone: TimeZone,
-  jiff_timezone: JiffTimeZone,
+  icu_time_zone: TimeZone,
+  jiff_time_zone: JiffTimeZone,
   datetime_medium: DateTimeFormatter<YMDET>,
   relative_time_long_second: RelativeTimeFormatter,
   relative_time_long_minute: RelativeTimeFormatter,
@@ -218,6 +223,7 @@ impl Labels {
   pub(crate) fn try_new(
     lang_id: Option<String>,
     locale_id: Option<String>,
+    time_zone: Option<JiffTimeZone>,
     _: &mut App,
   ) -> Result<Self, Error> {
     // lang
@@ -266,8 +272,8 @@ impl Labels {
       .map(Locale::try_from_str)
       .and_then(Result::ok)
       .unwrap_or(DEFAULT_LOCALE.clone());
-    let icu_timezone = TimeZone::from_iana_id("Asia/Tokyo");
-    let jiff_timezone = JiffTimeZone::get("Asia/Tokyo").expect("invalid timezone");
+    let jiff_time_zone = time_zone.unwrap_or_else(JiffTimeZone::system);
+    let icu_time_zone = to_icu_time_zone(&jiff_time_zone).unwrap_or_else(|| TimeZone::UNKNOWN);
     let datetime_medium = DateTimeFormatter::try_new(locale.clone().into(), YMDET::medium())
       .expect("failed initializing DateTimeFormatter");
     let relative_time_long_second = RelativeTimeFormatter::try_new_long_second(
@@ -304,8 +310,8 @@ impl Labels {
     Ok(Self {
       locale,
       l10n,
-      icu_timezone,
-      jiff_timezone,
+      icu_time_zone,
+      jiff_time_zone,
       datetime_medium,
       relative_time_long_second,
       relative_time_long_minute,
@@ -388,6 +394,70 @@ impl Labels {
   }
 
   #[inline(always)]
+  pub(crate) fn date_picker_formatter_string(
+    &self,
+    time_zone: &JiffTimeZone,
+  ) -> impl Fn(DatePickerDateTime) -> String + 'static {
+    // TODO: fix other parts that converts tz like this
+    let icu_time_zone = to_icu_time_zone(time_zone);
+    let datetime_medium = self.datetime_medium.clone();
+    move |value| {
+      // TODO: Range not supported yet
+      let DatePickerDateTime::Single(Some(cdt)) = value else {
+        return EMPTY_STRING;
+      };
+      let zdt = ZonedDateTime {
+        date: Date::try_new_iso(cdt.year().into(), cdt.month() as u8, cdt.day() as u8)
+          .expect("failed creating date"),
+        time: Time::try_new(
+          cdt.hour() as u8,
+          cdt.minute() as u8,
+          cdt.second() as u8,
+          cdt.subsec_nanosecond() as u32,
+        )
+        .expect("failed creating time"),
+        zone: icu_time_zone.clone(),
+      };
+      datetime_medium.format(&zdt).to_string()
+    }
+  }
+
+  #[inline(always)]
+  pub(crate) fn date_picker_formatter(
+    &self,
+    time_zone: &JiffTimeZone,
+  ) -> impl Fn(DatePickerDateTime) -> SharedString + 'static {
+    // TODO: fix other parts that converts tz like this
+    let Some(iana_id) = time_zone
+      .primary_iana_name()
+      .or_else(|| time_zone.iana_name())
+    else {
+      panic!();
+    };
+    let icu_time_zone = TimeZone::from_iana_id(iana_id);
+    let datetime_medium = self.datetime_medium.clone();
+    move |value| {
+      // TODO: Range not supported yet
+      let DatePickerDateTime::Single(Some(cdt)) = value else {
+        return EMPTY;
+      };
+      let zdt = ZonedDateTime {
+        date: Date::try_new_iso(cdt.year().into(), cdt.month() as u8, cdt.day() as u8)
+          .expect("failed creating date"),
+        time: Time::try_new(
+          cdt.hour() as u8,
+          cdt.minute() as u8,
+          cdt.second() as u8,
+          cdt.subsec_nanosecond() as u32,
+        )
+        .expect("failed creating time"),
+        zone: icu_time_zone.clone(),
+      };
+      SharedString::from(datetime_medium.format(&zdt).to_string())
+    }
+  }
+
+  #[inline(always)]
   pub(crate) fn format_epoch_ms(
     &self,
     date_time_format: DateTimeFormat,
@@ -434,7 +504,7 @@ impl Labels {
 
   #[inline(always)]
   fn timestamp(&self, epoch_ms: i64) -> String {
-    Timestamp::from_millisecond(epoch_ms)
+    JiffTimestamp::from_millisecond(epoch_ms)
       .expect("failed covnerting to timestamp")
       .to_string()
   }
@@ -456,14 +526,14 @@ impl Labels {
     icu::calendar::Iso,
     icu::time::TimeZoneInfo<icu::time::zone::models::AtTime>,
   > {
-    let jiff_zdt = Timestamp::from_millisecond(epoch_ms)
+    let jiff_zdt = JiffTimestamp::from_millisecond(epoch_ms)
       .expect("timestamp conversion failed")
-      .to_zoned_datetime(self.jiff_timezone.clone());
+      .to_zoned_datetime(self.jiff_time_zone.clone());
     // ICU by itself do not have a way to get the timezone offset at an instant/timestamp, so jiff is used
     let utc_offset =
       UtcOffset::try_from_seconds(jiff_zdt.offset().seconds()).expect("invalid utc offset");
     let timezone = self
-      .icu_timezone
+      .icu_time_zone
       .with_offset(Some(utc_offset))
       .with_zone_name_timestamp(ZoneNameTimestamp::from_epoch_seconds(
         epoch_ms.div_euclid(1000),
@@ -487,6 +557,17 @@ impl Labels {
       zone: timezone,
     }
   }
+}
+
+#[inline]
+fn to_icu_time_zone(time_zone: &JiffTimeZone) -> Option<TimeZone> {
+  let Some(iana_id) = time_zone
+    .primary_iana_name()
+    .or_else(|| time_zone.iana_name())
+  else {
+    return None;
+  };
+  Some(TimeZone::from_iana_id(iana_id))
 }
 
 #[inline]
@@ -596,8 +677,20 @@ mod tests {
     let cx = gpui_kit::TestAppContext::single();
     let (en, ja) = cx.update(|app| {
       (
-        Labels::try_new(Some("en".into()), Some("en-US".into()), app).unwrap(),
-        Labels::try_new(Some("ja".into()), Some("ja-JP".into()), app).unwrap(),
+        Labels::try_new(
+          Some("en".into()),
+          Some("en-US".into()),
+          Some(JiffTimeZone::system()),
+          app,
+        )
+        .unwrap(),
+        Labels::try_new(
+          Some("ja".into()),
+          Some("ja-JP".into()),
+          Some(JiffTimeZone::system()),
+          app,
+        )
+        .unwrap(),
       )
     });
     assert_eq!(en.get("app_name"), "ChanBoard");

@@ -7,12 +7,15 @@ use ordermap::OrderMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
-use crate::ui::threads::ThreadsColumns;
+use crate::ui::main::Main;
+use crate::ui::threads::{ThreadsColumns, ThreadsFilter};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct State {
   #[serde(default = "State::default_window_type")]
   pub(crate) window_type: WindowType,
+  #[serde(default)]
+  pub(crate) main_display_uuid: Option<String>,
   #[serde(default = "State::default_main_size")]
   pub(crate) main_size: Size<Pixels>,
   #[serde(default = "State::default_main_origin")]
@@ -32,6 +35,10 @@ pub(crate) struct State {
   #[serde(default = "State::default_threads_sort_direction")]
   pub(crate) threads_sort_direction: SortDirection,
   #[serde(default)]
+  pub(crate) threads_filter_opened: bool,
+  #[serde(default, skip_serializing_if = "ThreadsFilter::is_empty")]
+  pub(crate) threads_filter: ThreadsFilter,
+  #[serde(default)]
   pub(crate) selected_board: Option<BoardId>,
   #[serde(default)]
   pub(crate) selected_thread: Option<ThreadId>,
@@ -42,7 +49,7 @@ pub(crate) struct State {
 }
 
 impl State {
-  pub(crate) fn to_window_bounds(&self) -> WindowBounds {
+  pub(crate) fn main_window_bounds(&self) -> WindowBounds {
     let bounds = Bounds::new(self.main_origin, self.main_size);
     match self.window_type {
       WindowType::Windowed => WindowBounds::Windowed(bounds),
@@ -56,7 +63,7 @@ impl State {
   }
 
   fn default_main_size() -> Size<Pixels> {
-    size(px(400.), px(400.))
+    size(px(Main::MIN_WIDTH), px(Main::MIN_HEIGHT))
   }
 
   fn default_main_origin() -> Point<Pixels> {
@@ -81,12 +88,30 @@ impl State {
 
   fn default_threads_columns() -> OrderMap<ThreadsColumns, f32> {
     OrderMap::from([
-      (ThreadsColumns::CreatedAt, 80.),
-      (ThreadsColumns::FetchedPostAt, 80.),
-      (ThreadsColumns::PostCount, 40.),
-      (ThreadsColumns::FetchedPostCount, 40.),
-      (ThreadsColumns::Velocity, 80.),
-      (ThreadsColumns::Title, 320.),
+      (
+        ThreadsColumns::Velocity,
+        ThreadsColumns::Velocity.default_width(),
+      ),
+      (
+        ThreadsColumns::CreatedAt,
+        ThreadsColumns::CreatedAt.default_width(),
+      ),
+      (
+        ThreadsColumns::FetchedPostAt,
+        ThreadsColumns::FetchedPostAt.default_width(),
+      ),
+      (
+        ThreadsColumns::PostCount,
+        ThreadsColumns::PostCount.default_width(),
+      ),
+      (
+        ThreadsColumns::FetchedPostCount,
+        ThreadsColumns::FetchedPostCount.default_width(),
+      ),
+      (
+        ThreadsColumns::Title,
+        ThreadsColumns::Title.default_width(),
+      ),
     ])
   }
 
@@ -103,6 +128,7 @@ impl Default for State {
   fn default() -> Self {
     Self {
       window_type: Self::default_window_type(),
+      main_display_uuid: None,
       main_size: Self::default_main_size(),
       main_origin: Self::default_main_origin(),
       main_boards_size: Self::default_main_boards_size(),
@@ -112,6 +138,8 @@ impl Default for State {
       threads_columns: Self::default_threads_columns(),
       threads_sort_by: Self::default_threads_sort_by(),
       threads_sort_direction: Self::default_threads_sort_direction(),
+      threads_filter_opened: false,
+      threads_filter: ThreadsFilter::default(),
       selected_board: None,
       selected_thread: None,
       posts_item_position: 0,

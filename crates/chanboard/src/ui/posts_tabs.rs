@@ -42,7 +42,6 @@ impl PostsTabs {
       let _thread_updated_listener = cx.subscribe(
         &session,
         |this: &mut PostsTabs, _, ThreadEvent::Updated(thread_id): &ThreadEvent, cx| {
-          println!("thread updated");
           if let Err(err) = this.reload_thread(thread_id, cx) {
             eprintln!("failed loading posts tabs on thread update: {err}");
           }
