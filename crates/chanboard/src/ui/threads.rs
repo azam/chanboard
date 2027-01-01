@@ -16,12 +16,11 @@ use gpui_kit::component::table::{
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, SelectionKey, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-  AnyElement, App, AppContext, AsyncApp, ClipboardItem, Context, Entity,
-  InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString, Styled,
-  Subscription, Task, TextAlign, WeakEntity, Window, div,
+  AnyElement, App, AppContext, AsyncApp, ClipboardItem, Context, Entity, InteractiveElement,
+  IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, TextAlign,
+  WeakEntity, Window, div,
 };
 use jiff::Timestamp;
-use jiff::tz::TimeZone;
 use kanichan::{
   AttrsExpr, BoardId, QueryExpr, QueryOrder, SortDirection, ThreadField, ThreadTable,
 };
@@ -165,7 +164,7 @@ impl ThreadsTable {
         let placeholder = label!(session, cx, "placeholder-not_set");
         let filter = session.read(cx).state().threads_filter.clone();
         let start_default = start_getter(&filter);
-        let end_default = start_getter(&filter);
+        let end_default = end_getter(&filter);
         fn shared_string_to_optional_u64(value: SharedString) -> Option<u64> {
           (!value.is_empty())
             .then(|| value)
@@ -240,35 +239,32 @@ impl ThreadsTable {
         let start_listener = cx.subscribe_in(
           &start_state,
           window,
-          move |this, input_state, evt: &InputEvent, _, cx| match evt {
-            InputEvent::Change => {
-              let value = input_state.read(cx).value();
-              let value = shared_string_to_optional_u64(value.clone());
-              let filter = &mut this.get_filter(cx);
-              if start_getter(filter) != value {
-                start_setter(filter, value);
-                this.set_filter(filter.clone(), cx);
-              }
+          move |this, input_state, evt, _, cx| {
+            let InputEvent::Change = evt else {
+              return;
+            };
+            let value = input_state.read(cx).value();
+            let value = shared_string_to_optional_u64(value.clone());
+            let filter = &mut this.get_filter(cx);
+            if start_getter(filter) != value {
+              start_setter(filter, value);
+              this.set_filter(filter.clone(), cx);
             }
-            _ => {}
           },
         );
-        let end_listener = cx.subscribe_in(
-          &end_state,
-          window,
-          move |this, input_state, evt: &InputEvent, _, cx| match evt {
-            InputEvent::Change => {
-              let value = input_state.read(cx).value();
-              let value = shared_string_to_optional_u64(value.clone());
-              let filter = &mut this.get_filter(cx);
-              if end_getter(filter) != value {
-                end_setter(filter, value);
-                this.set_filter(filter.clone(), cx);
-              }
+        let end_listener =
+          cx.subscribe_in(&end_state, window, move |this, input_state, evt, _, cx| {
+            let InputEvent::Change = evt else {
+              return;
+            };
+            let value = input_state.read(cx).value();
+            let value = shared_string_to_optional_u64(value.clone());
+            let filter = &mut this.get_filter(cx);
+            if end_getter(filter) != value {
+              end_setter(filter, value);
+              this.set_filter(filter.clone(), cx);
             }
-            _ => {}
-          },
-        );
+          });
         (start_state, end_state, start_listener, end_listener)
       }
 
@@ -289,7 +285,7 @@ impl ThreadsTable {
         let placeholder = label!(session, cx, "placeholder-not_set");
         let filter = session.read(cx).state().threads_filter.clone();
         let start_default = start_getter(&filter);
-        let end_default = start_getter(&filter);
+        let end_default = end_getter(&filter);
         fn shared_string_to_optional_f64(value: SharedString) -> Option<f64> {
           (!value.is_empty())
             .then(|| value)
@@ -364,35 +360,32 @@ impl ThreadsTable {
         let start_listener = cx.subscribe_in(
           &start_state,
           window,
-          move |this, input_state, evt: &InputEvent, _, cx| match evt {
-            InputEvent::Change => {
-              let value = input_state.read(cx).value();
-              let value = shared_string_to_optional_f64(value.clone());
-              let filter = &mut this.get_filter(cx);
-              if start_getter(filter) != value {
-                start_setter(filter, value);
-                this.set_filter(filter.clone(), cx);
-              }
+          move |this, input_state, evt, _, cx| {
+            let InputEvent::Change = evt else {
+              return;
+            };
+            let value = input_state.read(cx).value();
+            let value = shared_string_to_optional_f64(value.clone());
+            let filter = &mut this.get_filter(cx);
+            if start_getter(filter) != value {
+              start_setter(filter, value);
+              this.set_filter(filter.clone(), cx);
             }
-            _ => {}
           },
         );
-        let end_listener = cx.subscribe_in(
-          &end_state,
-          window,
-          move |this, input_state, evt: &InputEvent, _, cx| match evt {
-            InputEvent::Change => {
-              let value = input_state.read(cx).value();
-              let value = shared_string_to_optional_f64(value.clone());
-              let filter = &mut this.get_filter(cx);
-              if end_getter(filter) != value {
-                end_setter(filter, value);
-                this.set_filter(filter.clone(), cx);
-              }
+        let end_listener =
+          cx.subscribe_in(&end_state, window, move |this, input_state, evt, _, cx| {
+            let InputEvent::Change = evt else {
+              return;
+            };
+            let value = input_state.read(cx).value();
+            let value = shared_string_to_optional_f64(value.clone());
+            let filter = &mut this.get_filter(cx);
+            if end_getter(filter) != value {
+              end_setter(filter, value);
+              this.set_filter(filter.clone(), cx);
             }
-            _ => {}
-          },
-        );
+          });
         (start_state, end_state, start_listener, end_listener)
       }
 
@@ -419,46 +412,52 @@ impl ThreadsTable {
             .read(cx)
             .date_picker_formatter(&time_zone),
         );
-        let start_state = cx.new(|cx| {
-          let mut state = DatePickerState::new(window, cx)
-            .date_formatter({
-              let fmt = gpui_datetime_formatter.clone();
-              move |value| fmt(value)
-            })
-            .time_zone(time_zone.clone())
-            .time_precision(TimePrecision::Minute)
-            .default_time(jiff::civil::time(0, 0, 0, 0));
-          match start_getter(&filter) {
-            Some(value) => {
-              let Ok(ts) = Timestamp::from_millisecond(value) else {
-                return state;
-              };
-              let dt = ts.to_zoned_datetime(TimeZone::system()).datetime();
-              state.set_date_time(dt, window, cx);
-              state
+        let start_state = cx.new({
+          let time_zone = time_zone.clone();
+          |cx| {
+            let mut state = DatePickerState::new(window, cx)
+              .date_formatter({
+                let fmt = gpui_datetime_formatter.clone();
+                move |value| fmt(value)
+              })
+              .time_zone(time_zone.clone())
+              .time_precision(TimePrecision::Minute)
+              .default_time(jiff::civil::time(0, 0, 0, 0));
+            match start_getter(&filter) {
+              Some(value) => {
+                let Ok(ts) = Timestamp::from_millisecond(value) else {
+                  return state;
+                };
+                let dt = ts.to_zoned_datetime(time_zone).datetime();
+                state.set_date_time(dt, window, cx);
+                state
+              }
+              None => state,
             }
-            None => state,
           }
         });
-        let end_state = cx.new(|cx| {
-          let mut state = DatePickerState::new(window, cx)
-            .date_formatter({
-              let fmt = gpui_datetime_formatter.clone();
-              move |value| fmt(value)
-            })
-            .time_zone(time_zone.clone())
-            .time_precision(TimePrecision::Minute)
-            .default_time(jiff::civil::time(0, 0, 0, 0));
-          match end_getter(&filter) {
-            Some(value) => {
-              let Ok(ts) = Timestamp::from_millisecond(value) else {
-                return state;
-              };
-              let dt = ts.to_zoned_datetime(TimeZone::system()).datetime();
-              state.set_date_time(dt, window, cx);
-              state
+        let end_state = cx.new({
+          let time_zone = time_zone.clone();
+          |cx| {
+            let mut state = DatePickerState::new(window, cx)
+              .date_formatter({
+                let fmt = gpui_datetime_formatter.clone();
+                move |value| fmt(value)
+              })
+              .time_zone(time_zone.clone())
+              .time_precision(TimePrecision::Minute)
+              .default_time(jiff::civil::time(0, 0, 0, 0));
+            match end_getter(&filter) {
+              Some(value) => {
+                let Ok(ts) = Timestamp::from_millisecond(value) else {
+                  return state;
+                };
+                let dt = ts.to_zoned_datetime(time_zone).datetime();
+                state.set_date_time(dt, window, cx);
+                state
+              }
+              None => state,
             }
-            None => state,
           }
         });
         let start_listener = cx.subscribe_in(&start_state, window, {
@@ -484,7 +483,7 @@ impl ThreadsTable {
             this.set_filter(filter.clone(), cx);
           }
         });
-        let end_listener = cx.subscribe_in(&start_state, window, {
+        let end_listener = cx.subscribe_in(&end_state, window, {
           let time_zone = time_zone.clone();
           move |this, _, DatePickerEvent::Change(value): &DatePickerEvent, _, cx| {
             let DateTime::Single(value) = value else {
@@ -888,10 +887,10 @@ impl ThreadsTable {
                   let end_state = end_state.clone();
                   move |_, window, cx| {
                     start_state.update(cx, |state, cx| {
-                      state.set_value(EMPTY, window, cx);
+                      state.clean(window, cx);
                     });
                     end_state.update(cx, |state, cx| {
-                      state.set_value(EMPTY, window, cx);
+                      state.clean(window, cx);
                     });
                   }
                 }),
@@ -1060,9 +1059,9 @@ impl ThreadsTable {
                 .iter()
                 .map(|col| {
                   let label = label!(session, cx, format!("threads_column-{}", col.name()));
-                  let Ok(selected) = session.read_with(cx, |this, _| {
-                    this.state().threads_columns.contains_key(col)
-                  }) else {
+                  let Ok(selected) =
+                    session.read_with(cx, |this, _| this.state().threads_columns.contains_key(col))
+                  else {
                     panic!("failed reading state");
                   };
                   (col.clone(), label, selected)
@@ -1214,6 +1213,16 @@ impl ThreadsDataTable {
         .and(QueryExpr::field(ThreadField::Title).is_not_null())
         .and(QueryExpr::field(ThreadField::Title).glob(value));
     }
+    if let Some(value) = filter.velocity_start {
+      expr = expr
+        .and(QueryExpr::field(ThreadField::Velocity).is_not_null())
+        .and(QueryExpr::field(ThreadField::Velocity).ge(f64::try_from(value).unwrap_or(f64::MIN)));
+    }
+    if let Some(value) = filter.velocity_end {
+      expr = expr
+        .and(QueryExpr::field(ThreadField::Velocity).is_not_null())
+        .and(QueryExpr::field(ThreadField::Velocity).le(f64::try_from(value).unwrap_or(f64::MAX)));
+    }
     if let Some(value) = filter.post_count_start {
       expr = expr
         .and(QueryExpr::field(ThreadField::PostCount).is_not_null())
@@ -1249,6 +1258,16 @@ impl ThreadsDataTable {
       expr = expr
         .and(QueryExpr::field(ThreadField::CreatedAt).is_not_null())
         .and(QueryExpr::field(ThreadField::CreatedAt).le(value));
+    }
+    if let Some(value) = filter.fetched_at_start {
+      expr = expr
+        .and(QueryExpr::field(ThreadField::FetchedAt).is_not_null())
+        .and(QueryExpr::field(ThreadField::FetchedAt).ge(value));
+    }
+    if let Some(value) = filter.fetched_at_end {
+      expr = expr
+        .and(QueryExpr::field(ThreadField::FetchedAt).is_not_null())
+        .and(QueryExpr::field(ThreadField::FetchedAt).le(value));
     }
     if let Some(value) = filter.fetched_post_at_start {
       expr = expr

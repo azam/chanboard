@@ -108,10 +108,7 @@ impl State {
         ThreadsColumns::FetchedPostCount,
         ThreadsColumns::FetchedPostCount.default_width(),
       ),
-      (
-        ThreadsColumns::Title,
-        ThreadsColumns::Title.default_width(),
-      ),
+      (ThreadsColumns::Title, ThreadsColumns::Title.default_width()),
     ])
   }
 
